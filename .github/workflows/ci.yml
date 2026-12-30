@@ -96,6 +96,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Calculate Linux wheel identities for review
+        run: python scripts/ci_wheels.py --propose
       - name: Audit npm dependencies
         run: npm audit --audit-level=high
       - name: Audit Python dependencies
