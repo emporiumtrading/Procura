@@ -11,8 +11,8 @@ export interface User {
 export interface DiscoverySource {
   name: string;
   enabled: boolean;
-  last_sync?: string;
-  status: 'healthy' | 'error' | 'disabled';
+  last_sync?: string | null;
+  status: 'healthy' | 'error' | 'disabled' | 'pending';
 }
 
 export interface AIConfig {

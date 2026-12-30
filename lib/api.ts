@@ -429,8 +429,8 @@ class ProcuraAPI {
     return this.request<unknown>('POST', `/admin/jobs/${jobId}/retry`);
   }
 
-  async clearCache(cacheType?: string) {
-    return this.request<unknown>('POST', '/admin/cache/clear', { cache_type: cacheType });
+  async clearCache(cacheType: 'llm' | 'all') {
+    return this.request<unknown>('POST', `/admin/cache/clear?cache_type=${cacheType}`);
   }
 
   // ============================================

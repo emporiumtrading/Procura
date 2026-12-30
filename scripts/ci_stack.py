@@ -226,6 +226,21 @@ def exercise(users):
     call("GET","/api/submissions",viewer)
     print("PASS local Auth sign-in, audited role assignment, self-service denial and route roles",flush=True)
 
+    for route in ("discovery/config", "workflows/config", "feature-flags"):
+        call("GET", "/api/admin/" + route, viewer, expected=(403,))
+    discovery = "/api/admin/discovery/config"
+    change = {"settings": {"naics_filter": ["541512"], "auto_enabled": False}}
+    call("PUT", discovery, officer, json=change, expected=(403,))
+    assert call("PUT", discovery, admin, json=change).json()["updated"]
+    config = call("GET", discovery, admin).json()
+    assert isinstance(config["sources"], list) and config["naics_filters"] == ["541512"]
+    assert config["settings"]["auto_enabled"] is False
+    flow = "/api/admin/workflows/config"
+    call("PUT", flow, admin, json={"autonomy_enabled":True}, expected=(409,))
+    assert call("GET", flow, admin).json()["autonomy"]["enabled"] is False
+    flags = call("GET", "/api/admin/feature-flags", admin).json()["flags"]
+    assert any(flag["key"] == "browser_automation" and not flag["enabled"] for flag in flags)
+    print("PASS staging admin discovery readback, manual workflow and role restrictions", flush=True)
     check_provider_settings(admin, officer)
     notice = {"title":"Synthetic request","external_ref":"SYN-001","agency":"Fixture","source":"sam.gov",
               "posted_date":"2026-12-01","due_date":"2030-02-01"}
