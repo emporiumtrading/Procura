@@ -11,7 +11,60 @@ const db = new PGlite({extensions: {uuid_ossp}});
 const read = (file) => fs.readFileSync('supabase/migrations/' + file,'utf8');
 const exec = async sql => db.exec(sql);
 const scalar = async sql => Object.values((await db.query(sql)).rows[0])[0];
+// Keep exceptional metadata in its own database. The regular migration
+// rehearsal must still enforce all schema constraints on the filing fixture.
+async function inventoryChecks() {
+  const sandbox = new PGlite();
+  try {
+    await sandbox.exec(`
+create table submissions(id int, created_at timestamptz, status text);
+create table filing_handoffs(submission_id int);
+create table submission_runs(submission_id int);
+create table submission_files(submission_id int,storage_path text,scan_status text,content_sha256 text,created_at timestamptz);
+create table document_library(id int,storage_path text,scan_status text,content_sha256 text,created_at timestamptz,archived_at timestamptz,is_latest bool);
+create table submission_document_links(document_id int,submission_id int);
+create schema storage;
+create table storage.objects(bucket_id text,name text,created_at timestamptz);
+insert into submissions values (1,now(),'draft'),(2,now()-interval '8 days','draft'),(3,null,'draft'),(4,now()-interval '7 days','draft'),(5,now(),'draft'),(6,now(),'submitted'),(7,now(),'approved');
+insert into filing_handoffs values (4);
+insert into submission_runs values (5);
+insert into submission_files values (1,'submission-files/missing','clean',repeat('a',64),now()),(1,'submission-files/badhash','clean','abc',now()),(6,'submission-files/held',null,null,now()),(2,'submission-files/ok','clean',repeat('e',64),now()-interval '8 days'),(2,'submission-files/nodate','clean',repeat('e',64),null);
+insert into document_library values(10,'document-library/history','clean',repeat('f',64),now()-interval '10 days',now(),false);
+insert into submission_document_links values(10,5);
+insert into storage.objects values('unrelated','private',now()),('submission-files','held',now()),('submission-files','ok',now()),('submission-files','badhash',now()),('submission-files','nodate',now()),('document-library','history',now()),('submission-files','new',now()),('submission-files','old',now()-interval '25 hours');
+`);
+    await sandbox.exec('begin read only');
+    const inventory = async name => (await sandbox.query(
+      fs.readFileSync('supabase/' + name + '_inventory.sql','utf8')
+    )).rows;
+    const drafts = await inventory('draft');
+    assert.deepEqual(drafts.map(r => [r.id,r.review_due,r.disposition]), [
+      [3,true,'reconcile-first'], [2,true,'review-only'], [4,true,'preserve-filing'],
+      [1,false,'review-only'], [5,false,'preserve-filing']
+    ]);
+    const files = await inventory('storage');
+    assert.equal(files.length,8);
+    assert.deepEqual(Object.fromEntries(files.map(r => [
+      r.storage_path.split('/')[1], [r.state,r.review_due,r.disposition]
+    ])), {
+      missing: ['missing',true,'reconcile-first'],
+      badhash: ['quarantined',true,'reconcile-first'],
+      held: ['quarantined',true,'preserve-filing'],
+      ok: ['linked',true,'review-only'],
+      nodate: ['linked',true,'reconcile-first'],
+      history: ['linked',true,'preserve-filing'],
+      new: ['unreferenced',false,'reconcile-first'],
+      old: ['unreferenced',true,'reconcile-first']
+    });
+    await sandbox.exec('rollback');
+    console.log('PASS inventory exceptions, draft dates, unresolved copies and filing holds');
+  } finally {
+    await sandbox.close();
+  }
+}
+
 async function main() {
+  await inventoryChecks();
   await exec(`
     create role authenticated; create role anon; create role service_role bypassrls;
     create schema auth;
