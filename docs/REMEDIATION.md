@@ -15,9 +15,9 @@ Baseline [890e56a](https://github.com/emporiumtrading/Procura/commit/890e56a8875
 - **P-04 · P1 · Repository.** Both creators use open_workspace. The SQL fixture verifies ordered reviews, tracker assignment, service retries and repair of a legacy pending draft. The API test exercises concurrent creation and checks the queue and task count. Ambiguous historical records still require review.
 - **P-05 · P0 · Synthetic.** The test checks a revised section, renewed approval, a private scanned object, blocked viewer access and deterministic export after an API restart. The restored object is compared with the digest in restored metadata. The officer remains responsible for portal-specific document completeness.
 - **P-08 · P0 · Synthetic.** Explicit grants and restricted profile edits are checked under broad default permissions. The disposable stack tests three Supabase Auth sessions, self-service denial, administrative role assignment and restricted routes. Verify effective grants again before any rollout.
-- **P-10 · P0 · External.** The TLS Nginx fixture serves a release bundle and verifies browser authentication, CSP and reload. The API accepts a scanned upload separately. Verify hostname ownership, end-to-end browser upload, proxy routing and CORS at the approved release origin.
+- **P-10 · P0 · External.** The TLS release bundle uses the same-origin route through Nginx and HAProxy. Chromium signs in as an officer, uploads a scanned file, reads JSON, reloads and downloads identical bytes without CSP or CORS errors. The approved release hostname and its proxy and browser behavior still require verification.
 - **P-12 · P1 · External.** Admin and settings now share strict structured-response validation. The dashboard displays configured model overrides. Synthetic tests cover malformed responses, unavailable providers and preservation of the previous draft. An approved provider and a reviewed sample from the deployed model remain necessary.
-- **P-20 · P1 · External.** A real local ClamAV daemon rejects an inert test signature. Storage blocks direct viewer access and the fixture restores approved bytes. Frozen drafts reject uploads before storage. Production scanner updates, lifecycle enforcement and provider backups require operational evidence.
+- **P-20 · P1 · External.** A real ClamAV daemon rejects an inert test signature. Direct viewer object access is denied. The API restricts reads to an officer who owns the workspace or an administrator and verifies the scan, path, size and digest. Frozen drafts reject new uploads. The [inventory query](../supabase/storage_inventory.sql) identifies unlinked objects, including possible upload races. Scanner updates, approved lifecycle enforcement and provider backups still require evidence.
 
 ## 3. Prove the flow
 
@@ -30,20 +30,22 @@ Baseline [890e56a](https://github.com/emporiumtrading/Procura/commit/890e56a8875
 
 ## 4. Rehearse failure
 
-- **P-11 · P1 · External.** Render is manual-only. Compose specifies a broker, one scheduler and a worker. A CI worker consumes the five schedule entries with synthetic bodies. It stops, stale timestamps yield 503 and queued messages finish on restart. Verify Beat timing, real alert delivery and recovery in the selected topology.
+- **P-11 · P1 · Synthetic.** Render remains manual-only. One Celery Beat scheduler dispatches all five entries twice with adjusted due times. A stopped worker leaves the second batch queued. The monitor detects stale HTTP job health and emits one alarm. Restart clears it with exactly two calls per entry. The task bodies are synthetic. Verify real cadence and delivery to the named operator before enabling scheduled operation.
 - **P-13 · P1 · Repository.** Scheduled discovery distinguishes valid empty, partial and failed results. Errors preserve the last good time. Manual sync records background qualification separately, including missing rows and failed writes. Freshness remains observable via job health.
-- **P-16 · P1 · External.** The integration job stops PostgREST, checks HTTP 503 readiness and live process health, starts the service and observes recovery. Actual traffic withdrawal and readmission by a deployed load balancer still require verification.
+- **P-16 · P1 · Synthetic.** The Compose HAProxy image and configuration remove the API from traffic after a PostgREST outage. A protected route returns 503 at the proxy while direct access still returns 401 and liveness stays 200. Normal routing resumes on recovery without restarting the API. Recheck any target ingress before rollout.
 
 ## 5. Decide
 
-- **P-17 · P0 · External.** CI gates installs, compile, typecheck, lint, format, tests, audits, frontend build, browser smoke and Docker builds. Test-only Python tools are pinned. The workflow retains local image IDs, distinct from published registry digests. Require protected main, exact-revision review and release image provenance. Existing dependency PRs require rebase and review before merge.
+- **P-17 · P0 · External.** CI runs on the candidate SHA and checks installs, compile, typecheck, lint, formatting, tests, audits, Compose configuration and builds. The artifact records the checkout, tree, run, local image IDs and build digests. Protect main, require independent review and verify published registry digests before release. Reconcile overlapping dependency changes first.
 - **P-18 · P1 · Synthetic.** The CI release build rejects test mode. Chromium exercises real local sign-in, reload, restricted navigation, logout, local inbox recovery, password update and reauthentication. Auth and API checks cover all three roles. No hosted identity environment is contacted.
-- **P-21 · P1 · External.** [Pilot scope](../PRD.md) and [operations](PILOT.md) define authority, recovery, stop criteria and proposed retention. Obtain named responders, processor approvals, timed operational recovery, incident and rollback evidence and signed acceptance before live use.
+- **P-21 · P1 · External.** [Pilot scope](../PRD.md) and [operations](PILOT.md) define authority, recovery, stop criteria and proposed retention. The synthetic rehearsal times a data restore and a source rollback to the previously tested API followed by a return to the candidate. Named responders, approved processors, managed recovery, operational incident review and signed acceptance remain open.
 
-## Second review
+## Integration and recovery review
 
 The synthetic-stack job runs the actual API against a new local Supabase project on a GitHub-hosted runner. It uses three generated identities, local mail, private object storage and a scanner with a harmless test-only signature. The TLS proxy adapts the Nginx configuration to loopback. The restore copies four tables into a separate schema and restores one file to a different private object key. It does not restore a managed cluster, provider credentials or signing key history. The independent portal fixture is a test ledger. Automated portal dispatch remains disabled.
 
+- [Routing and health checks](../haproxy.cfg)
+- [Scheduler drill](../scripts/worker_drill.py) and [freshness monitor](../backend/job_monitor.py)
 - [Service, storage, recovery and receipt checks](../scripts/ci_stack.py)
 - [Browser and local email recovery](../scripts/ci_browser.mjs)
 - [Database migration and authorization checks](../scripts/db-regression.cjs)
@@ -57,4 +59,4 @@ QA owns legacy UI dashboard and filtering coverage in tests/e2e/dashboard.spec.t
 
 ## February compliance backlog
 
-The [historical action plan](compliance/FedRAMP-POAM.md) has separate identifiers. Operations owns 001 TLS, 002 centralized logging, 004 managed restore, 008 image scanning, 012 WAF and 014 contingency. Only the embedded restore, layer marker check and a draft procedure have repository evidence here. Security owns 003 incident response, 007 independent assessment and 009 alert review. Procedures are drafted and exercises remain open. Identity owns 005 staging, 010 password enforcement and 011 inactivity. The UI policy and test harness do not establish managed enforcement. Engineering owns 006 dependency audits implemented in CI. Product and Procurement own 013 access agreements and 015 processor agreements. Both require executed records. No compliance authorization is implied.
+The [historical action plan](compliance/FedRAMP-POAM.md) has separate identifiers. Operations owns 001 TLS, 002 centralized logging, 004 managed restore, 008 image scanning, 012 WAF and 014 contingency. Synthetic restores, traffic withdrawal, API rollback and an image marker check cover parts of this work. Security owns 003 incident response, 007 independent assessment and 009 alert review. Procedures are drafted and exercises remain open. Identity owns 005 staging, 010 password enforcement and 011 inactivity. The UI policy and test harness do not establish managed enforcement. Engineering owns 006 dependency audits implemented in CI. Product and Procurement own 013 access agreements and 015 processor agreements. Both require executed records. No compliance authorization is implied.

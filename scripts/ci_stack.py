@@ -53,10 +53,10 @@ def sql(statement):
                                    input=statement, text=True).strip()
 
 
-def launch():
+def launch(cwd=None):
     process = subprocess.Popen([sys.executable, "-m", "uvicorn", "backend.main:app", "--host",
                                 "127.0.0.1", "--port", "8001", "--no-access-log"],
-                               stdout=subprocess.DEVNULL)
+                               cwd=cwd, stdout=subprocess.DEVNULL)
     for _ in range(60):
         if process.poll() is not None:
             raise RuntimeError("API startup failed")
@@ -238,8 +238,14 @@ def check_restore(obj, sample, event):
     assert hashlib.sha256(call("GET",recovered,service).content).hexdigest()==digest
     assert sql("select state from ci_restore.filing_handoffs")=="confirmed"
     assert sql("select status from ci_restore.submissions")=="submitted"
+    elapsed = round((time.monotonic()-started)*1000)
+    report = sql(Path("supabase/storage_inventory.sql").read_text())
+    rows = [line.split("|") for line in report.splitlines()]
+    assert [(row[0],row[3]) for row in rows] == [("linked","f"), ("unreferenced","f")]
+    assert rows[1][1] == recovered.removeprefix("/storage/v1/object/")
+    print("PASS storage inventory distinguishes live reference and unlinked restore, no deletion")
     print("PASS synthetic table and object restore, verified signature and bytes, elapsed ms",
-          round((time.monotonic()-started)*1000),flush=True)
+          elapsed,flush=True)
 
 
 def outage():
@@ -337,6 +343,26 @@ def main():
         outage()
     finally:
         stop(process)
+
+
+    # No queue, portal connector or schema reversal. Exercise the previous API against
+    # the same committed state and prove readmission without re-issuing a write.
+    before = time.monotonic()
+    for version in ("previous-api", "."):
+        process = launch(version)
+        try:
+            wait_route(True)
+            restored = call("GET",path,admin).json()
+            assert restored["status"] == "submitted"
+            confirmed, = restored["handoffs"]
+            assert confirmed["state"] == "confirmed" and confirmed["id"] == handoff["id"]
+            assert confirmed["receipt"] == evidence["reference"]
+            assert call("GET","/api/audit-logs/"+event["id"]+"/verify",admin).json()["success"]
+            assert sql("select count(*) from audit_logs") == "1" and len(portal.entries) == 1
+        finally:
+            stop(process)
+    print("PASS API rollback and roll-forward, one signed receipt preserved, elapsed ms",
+          round((time.monotonic()-before)*1000),flush=True)
 
 
 if __name__ == "__main__":
