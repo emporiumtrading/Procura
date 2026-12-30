@@ -302,11 +302,21 @@ def check_restore(obj, sample, event):
     assert sql("select state from ci_restore.filing_handoffs")=="confirmed"
     assert sql("select status from ci_restore.submissions")=="submitted"
     elapsed = round((time.monotonic()-started)*1000)
-    report = sql(Path("supabase/storage_inventory.sql").read_text())
+    inventory = Path("supabase/storage_inventory.sql").read_text()
+    report = sql(inventory)
     rows = [line.split("|") for line in report.splitlines()]
     assert [(row[0],row[3]) for row in rows] == [("linked","f")] * 3 + [("unreferenced","f")]
     assert rows[-1][1] == recovered.removeprefix("/storage/v1/object/")
-    print("PASS storage inventory distinguishes live reference and unlinked restore, no deletion")
+    expected = {"archived":"preserve-filing", "attachment":"preserve-filing",
+                "superseded":"review-only", "unreferenced":"review-only"}
+    assert {r[4]:r[5] for r in rows} == expected
+    # Advance only the comparison timestamp in the read-only inventory.
+    for days, due in [(2, {"unreferenced"}), (8, set(expected))]:
+        later = sql(inventory.replace("review_at <= now()", f"review_at <= now() + interval '{days} days'"))
+        projected = [line.split("|") for line in later.splitlines()]
+        assert {r[4] for r in projected if r[3] == "t"} == due
+        assert {r[4]:r[5] for r in projected} == expected
+    print("PASS 24-hour and seven-day reviews preserve filed and archived evidence without deletion")
     print("PASS synthetic table and object restore, verified signature and bytes, elapsed ms",
           elapsed,flush=True)
     return recovered

@@ -128,6 +128,23 @@ async function main() {
   assert.equal(await count('filing_handoffs'),1);
   assert.equal(await scalar(`select status from submissions where id='${id}'`),'submitted');
   await exec('reset role');
+  const doc=await scalar(`insert into document_library(name,file_name,storage_path,uploaded_by,scan_status)
+    values('Private source','doc.txt','document-library/fixture','${admin}','clean') returning id`);
+  const archive=`select archive_library_version('${doc}')`;
+  await asUser(viewer);
+  assert.equal(await scalar(archive),false);
+  await asUser(owner);
+  assert.equal(await scalar(archive),false);
+  await exec(`update document_library set name='unapproved' where id='${doc}'`);
+  assert.equal(await scalar(`select name from document_library where id='${doc}'`),'Private source');
+  await denied(`delete from document_library where id='${doc}'`,/permission denied/);
+  await asUser(admin);
+  assert.equal(await scalar(archive),true);
+  assert.equal(await scalar(archive),false);
+  assert.equal(await scalar(`select archived_by from document_library where id='${doc}'`),admin);
+  await exec('reset role');
+  assert.equal(await scalar("select count(*)::int from activity_logs where action='archive'"),1);
+  console.log('PASS archive ownership, repeat request, restricted metadata and one retained event');
   const snapshot=await db.dumpDataDir('gzip');
   const started=Date.now();
   const restored=await PGlite.create({loadDataDir:snapshot,extensions:{uuid_ossp}});
