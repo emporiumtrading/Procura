@@ -53,9 +53,9 @@ jobs:
           path: previous-api
           sparse-checkout: backend
           persist-credentials: false
-      - name: Exercise local Supabase and scanner through the real API
+      - name: Exercise ephemeral private staging, concurrent load and recovery
         run: bash scripts/ci_stack.sh
-      - name: Preserve tested image identities and API dependency inventories
+      - name: Preserve staging metrics, tested images and installed API inventories
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-stack-images
@@ -220,13 +220,7 @@ jobs:
         run: npm run lint
 
       - name: Format check
-        if: always()
-        run: |
-          npm run format:check || {
-            npx prettier --write components lib pages tests/release >/dev/null
-            git diff -- components lib pages tests/release
-            exit 1
-          }
+        run: npm run format:check
 
       - name: Run frontend tests
         if: always()

@@ -30,7 +30,7 @@ try {
     }
   });
   const guard = account.sid && !account.packageSha
-    ? fixtureGuard({root, auth, account, revision}, hosted ? 'staging' : 'test')
+    ? fixtureGuard({root, auth, account, revision}, 'staging')
     : null;
   if (guard) {
     // Let Chromium handle the actual TLS, preflight and response. Inspect every
@@ -108,6 +108,22 @@ try {
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
     if (guard) guard.identify({user:loginUser}, await (await identity).json());
+    if (account.receipt) {
+      assert.ok(!hosted);
+      await page.getByText('Synthetic request', {exact:true}).first().waitFor();
+      await page.goto(root + '/#/submissions');
+      await page.getByText('Synthetic request', {exact:true}).first().waitFor();
+      await page.goto(root + '/#/audit');
+      await page.getByText(account.receipt, {exact:true}).waitFor();
+      const verify = page.getByTitle('Verify cryptographic integrity');
+      await verify.click();
+      await page.getByRole('button', {name:'Verified',exact:true}).waitFor();
+      await page.reload();
+      await page.getByText(account.receipt, {exact:true}).waitFor();
+      assert.deepEqual(errors, []);
+      stdout.write('PASS private browser UAT dashboard, submission, signed receipt verification and reload\n');
+      return;
+    }
     if (account.libraryOnly) {
       await page.goto(root + '/#/documents');
       await page.getByRole('heading', {name:'Synthetic qualifications'}).waitFor();
@@ -214,7 +230,7 @@ try {
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
   await login(account.password);
-  if (!account.sid && !account.model && !account.libraryOnly && !account.libraryUpload) {
+  if (!account.receipt && !account.sid && !account.model && !account.libraryOnly && !account.libraryUpload) {
     stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
     await page.getByText('Forgot password?').click();
     await email();
@@ -235,6 +251,10 @@ try {
     const response = await fetch(link, {redirect:'manual'});
     const target = response.headers.get('location');
     if(!target || new URL(target).origin !== root) throw new Error('Unexpected recovery origin');
+    const replay = await fetch(link, {redirect:'manual'});
+    const rejected = replay.headers.get('location');
+    if (!rejected || new URL(rejected).origin !== root || !/[?#&]error=/.test(rejected) ||
+        /access_token=|refresh_token=/.test(rejected)) throw new Error('Recovery replay was not rejected');
     await page.goto(target).catch(()=>{ throw new Error('Recovery navigation failed'); });
     const password = randomBytes(20).toString('hex')+'Z7!a';
     await page.getByPlaceholder(/^Min\. 12/).fill(password);

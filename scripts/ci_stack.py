@@ -27,12 +27,13 @@ api = "http://127.0.0.1:8001"
 anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
-                  ENVIRONMENT="test", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  ENVIRONMENT="staging", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   VAULT_ENCRYPTION_KEY=Fernet.generate_key().decode(),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.job_monitor import UploadMonitor, probe_uploads
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
+from scripts.ci_staging import exercise_load
 from scripts.ci_scanner import exercise_reload, version_fixture
 
 
@@ -280,6 +281,8 @@ def exercise(users):
         sample = b"Synthetic proposal exhibit"
         wait_route(True)
         verify_origins(path+"/files")
+        exercise_load(work, tls, users, sid)
+        assert not current()["files"] and not current()["handoffs"]
         browser_check(users["officer"], sid)
         # The browser verified a global sign-out. Get an independent session for
         # the remainder of the local fixture rather than relying on a revoked one.
@@ -348,9 +351,9 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def browser_check(account, sid=None, model=None, library_only=False, package_sha=None, library_upload=False):
+def browser_check(account, sid=None, model=None, library_only=False, package_sha=None, library_upload=False, receipt=None):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
-        "libraryOnly":library_only, "packageSha":package_sha, "libraryUpload":library_upload,
+        "receipt":receipt, "libraryOnly":library_only, "packageSha":package_sha, "libraryUpload":library_upload,
         "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
 
 
@@ -553,7 +556,12 @@ def main():
         assert call("GET",file_path,admin).content == sample
         print("PASS changed object refused and verified recovery bytes readable through API",flush=True)
         wait_route(True)
+        browser_check(users["admin"], receipt=evidence["reference"])
         browser_check(users["viewer"])
+        old = {k: users["viewer"][k] for k in ("email", "password")}
+        rejected = call("POST", "/auth/v1/token?grant_type=password", json=old, expected=(400,))
+        assert rejected.json().get("error_code") == "invalid_credentials"
+        print("PASS private mail recovery rejected the superseded synthetic password", flush=True)
         outage(path, admin, event, portal, file_path, sample)
     finally:
         stop_api(process)

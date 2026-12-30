@@ -1,5 +1,7 @@
 """CI only. Disposable localhost Redis and a real Celery worker with synthetic job bodies."""
+import json
 import os
+import uuid
 import time
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -97,10 +99,42 @@ with patch.object(discovery, "_run_discovery", new=AsyncMock(return_value={"succ
     alarm = poll()
     assert alarm["event"] == "stale" and alarm["jobs"] == sorted(schedule)
     assert poll() is None
+    # Independent local receiver. A machine receipt is never human acknowledgment.
+    incident = uuid.uuid4().hex
+    inbox = "fixture:alarms:" + incident
+    receipts = "fixture:receipts:" + incident
+
+    def receive():
+        receiver = redis.from_url(os.environ["REDIS_URL"])
+        try:
+            for phase in ("stale", "recovered"):
+                message = receiver.blpop(inbox, timeout=10)
+                if not message:
+                    return
+                payload = json.loads(message[1])
+                if payload["id"] != incident or payload["report"]["event"] != phase:
+                    return
+                receiver.rpush(receipts, incident + ":" + phase)
+        finally:
+            receiver.close()
+
+    def deliver(report):
+        broker.rpush(inbox, json.dumps({"id": incident, "report": report}))
+        reply = broker.blpop(receipts, timeout=5)
+        assert reply and reply[1].decode() == incident + ":" + report["event"]
+
+    listener = Thread(target=receive, daemon=True)
+    listener.start()
+    deliver(alarm)
     with start_worker(celery_app, perform_ping_check=False, pool="solo"):
         settle(pending)
     assert (feeds.await_count, checks.await_count, sync.await_count) == (6, 2, 2)
-    assert poll()["event"] == "recovered" and poll() is None
+    recovered = poll()
+    assert recovered["event"] == "recovered" and poll() is None
+    deliver(recovered)
+    listener.join(timeout=2)
+    assert not listener.is_alive() and not broker.exists(inbox, receipts)
+    print("PASS isolated receiver acknowledged one stale event and one recovery, no human notification")
     assert broker.llen("celery") == 0
     assert sorted(call.args[0] for call in feeds.await_args_list) == sorted(["govcon", "sam", "usaspending"] * 2)
     print("PASS Beat emitted five jobs per cycle, worker stop, stale alarm, recovery, no duplicate calls")

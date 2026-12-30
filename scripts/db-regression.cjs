@@ -35,6 +35,37 @@ async function main() {
     insert into submissions(id,opportunity_id,owner_id,title,portal,due_date)
     values('${legacy}','${opp}','${admin}','old','fixture',current_date+1);
   `);
+  // Fork the pre-upgrade database so the original fresh-workspace tests stay independent.
+  const prior = await db.dumpDataDir('gzip');
+  const history = await PGlite.create({loadDataDir:prior, extensions:{uuid_ossp}});
+  try {
+    await history.exec(`
+      insert into approval_workflows(submission_id,step_name,step_order,status,approver_id,notes)
+        values('${legacy}','legal',1,'approved','${owner}','preserve legacy review');
+      insert into submission_files(submission_id,file_name,file_size,storage_path,scan_status,uploaded_by)
+        values('${legacy}','old.txt',12,'submission-files/old.txt','clean','${admin}');
+      insert into audit_logs(submission_id,submission_ref,portal,action,status,receipt_id,confirmation_hash,created_by)
+        values('${legacy}','SYN-HISTORY','fixture','legacy','UNKNOWN','OLD-1','legacy-marker','${admin}');
+    `);
+    const rows = async table => (await history.query('select * from '+table+' order by id')).rows;
+    const oldReview = await rows('approval_workflows');
+    const oldAudit = await rows('audit_logs');
+    for (const file of fs.readFileSync('supabase/release.list','utf8').trim().split('\n')) {
+      await history.exec(read(file));
+    }
+    assert.deepEqual(await rows('approval_workflows'),oldReview);
+    assert.deepEqual(await rows('audit_logs'),oldAudit);
+    assert.equal((await rows('filing_handoffs')).length,0);
+    assert.equal((await rows('submissions'))[0].approval_status,'pending');
+    const files=await rows('submission_files');
+    assert.equal(files.length,1);
+    assert.equal(files[0].storage_path,'submission-files/old.txt');
+    assert.equal(files[0].scan_status,'quarantined');
+    assert.equal(files[0].content_sha256,null);
+    console.log('PASS historical upgrade preserved ambiguous approval and audit evidence, quarantined old file, no invented handoff');
+  } finally {
+    await history.close();
+  }
   for (const file of fs.readFileSync('supabase/release.list','utf8').trim().split('\n')) {
     await exec(read(file));
   }
