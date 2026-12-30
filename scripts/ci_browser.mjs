@@ -29,6 +29,17 @@ try {
     if (url.pathname.startsWith('/api/feeds/')) return route.fulfill({json: {data: []}});
     return route.continue();
   });
+  const waitForSession = async (expected) => {
+    // Observe the browser context without evaluating a script inside the release page.
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const state = await page.context().storageState();
+      const site = state.origins.find(item => item.origin === root);
+      const exists = Boolean(site?.localStorage.some(item => item.name === 'procura-auth-token'));
+      if (exists === expected) return;
+      await delay(100);
+    }
+    throw new Error('Unexpected local session state');
+  };
   const submit = name => page.getByRole('button', {name, exact:true}).click();
   const email = () => page.getByPlaceholder('Email address').fill(account.email);
   const login = async (password) => {
@@ -38,6 +49,7 @@ try {
     await submit('Sign In');
     await page.waitForURL('**/#/dashboard');
     await page.getByTitle('Sign out').waitFor();
+    await waitForSession(true);
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
     if (account.sid) {
@@ -67,6 +79,7 @@ try {
     await page.waitForURL('**/#/access-denied');
     await page.getByTitle('Sign out').click();
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
+    await waitForSession(false);
     await page.goto(root + '/#/workspace/fixture');
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
@@ -98,7 +111,7 @@ try {
     await page.getByPlaceholder('Repeat password').fill(password);
     await submit('Update Password');
     await page.getByText('Password updated. Please sign in again.').waitFor();
-    await page.waitForFunction("!window.localStorage.getItem('procura-auth-token')");
+    await waitForSession(false);
     await login(password);
     assert.deepEqual(errors,[]);
     stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
