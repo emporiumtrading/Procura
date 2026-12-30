@@ -21,6 +21,10 @@ from ..model_registry import DEFAULTS, resolve_model
 
 logger = structlog.get_logger()
 
+
+def _allowed_key(name):
+    return name in MANAGED_KEYS and (name != "FREELLMAPI_API_KEY" or settings.gateway_sandbox)
+
 router = APIRouter(tags=["Settings"])
 
 
@@ -56,7 +60,7 @@ async def list_api_keys(
         statuses = key_statuses()
     except RuntimeError:
         raise HTTPException(503, "Credential status unavailable") from None
-    return {"keys": {name: {**meta, **statuses[name]} for name, meta in MANAGED_KEYS.items()}}
+    return {"keys": {name: {**meta, **statuses[name]} for name, meta in MANAGED_KEYS.items() if _allowed_key(name)}}
 
 
 @router.put("/api-keys/{key_name}")
@@ -66,7 +70,7 @@ async def update_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Store or update a single API key (encrypted in vault)."""
-    if key_name not in MANAGED_KEYS:
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     value = body.value.strip()
@@ -93,7 +97,7 @@ async def bulk_update_api_keys(
     """Store or update multiple API keys at once."""
     results = {}
     for key_name, value in body.keys.items():
-        if key_name not in MANAGED_KEYS:
+        if not _allowed_key(key_name):
             results[key_name] = {"success": False, "error": "Unknown key"}
             continue
         value = value.strip()
@@ -113,7 +117,7 @@ async def remove_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Remove a stored API key (falls back to env var if available)."""
-    if key_name not in MANAGED_KEYS:
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     success = delete_api_key(key_name)
@@ -129,7 +133,9 @@ async def test_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Test connectivity for a specific API key."""
-    if key_name not in MANAGED_KEYS:
+    if key_name == "FREELLMAPI_API_KEY" and not settings.gateway_sandbox:
+        return {"success": False, "error": "Provider unavailable"}
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     try:
@@ -207,7 +213,8 @@ async def get_general_settings(
         config["llm_model"] = resolve_model(config["llm_provider"], config["llm_model"])
     except ValueError:
         config["llm_model"] = "unavailable"
-    return {**config, "environment": settings.ENVIRONMENT, "debug": settings.DEBUG}
+    return {**config, "environment": settings.ENVIRONMENT, "debug": settings.DEBUG,
+            "freellmapi_sandbox": settings.gateway_sandbox}
 
 
 @router.put("/general")
@@ -222,7 +229,7 @@ async def update_general_settings(
         provider = body.llm_provider
         if provider is None:
             provider = (await get_general_settings(user))["llm_provider"]
-        if provider not in DEFAULTS:
+        if provider not in DEFAULTS or (provider == "freellmapi" and not settings.gateway_sandbox):
             raise HTTPException(422, "Unsupported provider")
         try:
             # Legacy aliases remain readable, but new writes must explicitly match.

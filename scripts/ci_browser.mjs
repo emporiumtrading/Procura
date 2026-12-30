@@ -138,6 +138,16 @@ try {
       await submit('General');
       const model = page.getByLabel('Proposal model');
       assert.equal(await model.inputValue(), account.model);
+      const provider = page.getByLabel('Proposal provider');
+      await provider.selectOption('freellmapi');
+      await submit('Save Changes');
+      await page.getByRole('button', {name:'Save Changes'}).waitFor({state:'hidden'});
+      await page.reload();
+      await submit('General');
+      assert.equal(await provider.inputValue(), 'freellmapi');
+      assert.equal(await model.inputValue(), 'procura-synthetic-v1');
+      await provider.selectOption('google');
+      stdout.write('PASS FreeLLMAPI administrator selection and reload with the pinned synthetic model\n');
       await model.fill('invalid-model');
       await submit('Save Changes');
       await page.getByText(/Settings save unconfirmed/).waitFor();

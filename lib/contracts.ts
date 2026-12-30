@@ -144,6 +144,7 @@ export interface APIKeyInfo {
 }
 
 export interface GeneralSettings {
+  freellmapi_sandbox?: boolean;
   llm_provider: string;
   llm_model: string;
   llm_temperature: number;

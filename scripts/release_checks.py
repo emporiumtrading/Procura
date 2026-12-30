@@ -114,7 +114,11 @@ class Contracts(unittest.TestCase):
     def test_provider_registry(self):
         for provider, default in DEFAULTS.items():
             self.assertEqual(resolve_model(provider, ""), default)
-            self.assertEqual(resolve_model(provider, "gemini-2.0-flash"), default)
+            if provider == "freellmapi":
+                with self.assertRaises(ValueError):
+                    resolve_model(provider, "gemini-2.0-flash")
+            else:
+                self.assertEqual(resolve_model(provider, "gemini-2.0-flash"), default)
             with self.assertRaises(ValueError):
                 resolve_model(provider, "unqualified-model")
 

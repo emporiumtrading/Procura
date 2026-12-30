@@ -538,6 +538,7 @@ const Settings: React.FC = () => {
                       </label>
                       <select
                         disabled={savingGeneral}
+                        aria-label="Proposal provider"
                         value={general.llm_provider}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_provider: e.target.value, llm_model: '' });
@@ -548,6 +549,9 @@ const Settings: React.FC = () => {
                         <option value="anthropic">Anthropic (Claude)</option>
                         <option value="openai">OpenAI (GPT-4)</option>
                         <option value="google">Google (Gemini)</option>
+                        {general.freellmapi_sandbox && (
+                          <option value="freellmapi">FreeLLMAPI (synthetic only)</option>
+                        )}
                       </select>
                     </div>
                     <div>

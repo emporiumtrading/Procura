@@ -61,6 +61,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-stack-images
+          retention-days: 30
           path: ${{ runner.temp }}/procura_ci/evidence/
           if-no-files-found: error
 
@@ -351,6 +352,10 @@ jobs:
           docker run --rm --network none --entrypoint python procura-backend -m pip list --disable-pip-version-check --format=freeze > "$RUNNER_TEMP/clean-packages.txt"
           python3 scripts/ci_wheels.py --inventory "$RUNNER_TEMP/clean-packages.txt"
 
+      - name: Exercise isolated FreeLLMAPI with the packaged backend
+        timeout-minutes: 4
+        run: bash scripts/ci_gateway.sh
+
       - name: Build frontend image
         run: |
           docker build --build-arg PROCURA_REVISION="$(git rev-parse HEAD)" --metadata-file "$RUNNER_TEMP/frontend.json" \
@@ -379,6 +384,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tested-image-ids
+          retention-days: 30
           path: image-ids.txt
 
   staging-origin:

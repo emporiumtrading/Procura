@@ -1,6 +1,6 @@
 """
 LLM Client
-Provider-swappable LLM client supporting Anthropic, OpenAI, and Google.
+Provider-swappable LLM client supporting direct providers and an isolated FreeLLMAPI sandbox.
 Resolves API keys dynamically from the Settings UI (DB) with env-var fallback.
 """
 import asyncio
@@ -18,6 +18,8 @@ logger = structlog.get_logger()
 def approved_model(provider: str, model: str) -> bool:
     """Only the exact resolved provider and model may send requests."""
     from ..model_registry import DEFAULTS
+    if provider == "freellmapi" and not settings.gateway_sandbox:
+        return False
     return (provider in DEFAULTS and DEFAULTS[provider] == model
             and settings.PROCURA_APPROVED_MODEL == f"{provider}/{model}")
 
@@ -57,7 +59,9 @@ class LLMClient:
 
     def _init_client(self):
         """Initialize the appropriate LLM client using dynamic API keys."""
-        if self.provider == "anthropic":
+        if self.provider == "freellmapi":
+            self._client = get_api_key("FREELLMAPI_API_KEY")
+        elif self.provider == "anthropic":
             try:
                 import anthropic
                 api_key = get_api_key("ANTHROPIC_API_KEY")
@@ -101,6 +105,12 @@ class LLMClient:
         max_tokens = max_tokens or self.max_tokens
 
         try:
+            if self.provider == "freellmapi" and self._client:
+                from .freellmapi import complete
+                if not approved_model(self.provider, self.model):
+                    raise ValueError("Sandbox disabled")
+                return complete(self._client, prompt, max_tokens, self.temperature)
+
             if self.provider == "anthropic" and self._client:
                 response = self._client.messages.create(
                     model=self.model,

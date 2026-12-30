@@ -465,6 +465,8 @@ async def get_ai_config(
         except (ValueError, ImportError):
             return False
     modules = {"google":"google.genai", "anthropic":"anthropic", "openai":"openai"}
+    if settings.gateway_sandbox:
+        modules["freellmapi"] = "httpx"
     return {
         "provider": effective["llm_provider"],
         "model": effective["llm_model"],

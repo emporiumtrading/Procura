@@ -27,7 +27,7 @@ api = "http://127.0.0.1:8001"
 anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
-                  ENVIRONMENT="staging", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  ENVIRONMENT="staging", PROCURA_FREELLMAPI_SANDBOX="true", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   VAULT_ENCRYPTION_KEY=Fernet.generate_key().decode(),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.job_monitor import UploadMonitor, probe_uploads
@@ -67,7 +67,7 @@ def launch(version="backend"):
     image = (work / (version + ".id")).read_text().strip()
     names = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "ENVIRONMENT",
              "BIND_HOST", "CLAMD_HOST", "CLAMD_PORT", "AUDIT_SIGNING_KEY", "PROCURA_ALLOWED_ORIGINS",
-             "DEBUG", "REDIS_URL", "VAULT_ENCRYPTION_KEY")
+             "DEBUG", "REDIS_URL", "VAULT_ENCRYPTION_KEY", "PROCURA_FREELLMAPI_SANDBOX")
     # Only pass names to Docker. Never echo generated keys, access logs or container environments.
     args = ["docker", "run", "--detach", "--init", "--name", "procura-ci-api", "--network", "host",
             "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop=ALL",
@@ -179,10 +179,10 @@ def library_check(sid, officer, viewer):
     print("PASS version retirement blocks reuse and preserves linked document and archive event",flush=True)
 
 
-def check_provider_settings(admin, officer):
+def check_provider_settings(admin, officer, key):
     # Store generated values in the disposable database only. Never invoke a model endpoint.
     from backend.api_keys import get_api_key
-    key = "GOOGLE_API_KEY"
+    provider = key.split("_")[0].lower()
     path = "/api/settings/api-keys"
     item = path + "/" + key
     internal = "/api/admin/settings/api_key." + key
@@ -198,7 +198,7 @@ def check_provider_settings(admin, officer):
         assert listed["configured"] and listed["source"] == "database" and listed["preview"] is None
         assert value not in json.dumps(listed)
         model = call("GET", "/api/admin/ai/config", admin).json()
-        assert model["providers_available"]["google"] and not model["model_approved"]
+        assert model["providers_available"][provider] and not model["model_approved"]
     assert not call("GET", direct, admin).json()
     assert not any(row["key"].startswith("api_key.") for row in call("GET","/api/admin/settings",admin).json()["settings"])
     call("GET",internal,admin,expected=(404,))
@@ -241,7 +241,11 @@ def exercise(users):
     flags = call("GET", "/api/admin/feature-flags", admin).json()["flags"]
     assert any(flag["key"] == "browser_automation" and not flag["enabled"] for flag in flags)
     print("PASS staging admin discovery readback, manual workflow and role restrictions", flush=True)
-    check_provider_settings(admin, officer)
+    check_provider_settings(admin, officer, "GOOGLE_API_KEY")
+    check_provider_settings(admin, officer, "FREELLMAPI_API_KEY")
+    assert not call("POST", "/api/settings/api-keys/FREELLMAPI_API_KEY/test", admin).json()["success"]
+    call("PUT", "/api/settings/general", admin, json={"llm_provider":"freellmapi", "llm_model":"auto"}, expected=(422,))
+    print("PASS FreeLLMAPI vault rotation, role checks, disabled access and rejected auto routing")
     notice = {"title":"Synthetic request","external_ref":"SYN-001","agency":"Fixture","source":"sam.gov",
               "posted_date":"2026-12-01","due_date":"2030-02-01"}
     oid = call("POST","/rest/v1/opportunities",service,headers={"Prefer":"return=representation"},

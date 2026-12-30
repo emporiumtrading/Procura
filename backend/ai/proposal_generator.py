@@ -236,7 +236,9 @@ async def generate_section(
         raise ValueError(f"Unknown section: {section}. Valid: {list(prompts.keys())}")
 
     prompt = ("Use only supplied facts. Mark missing facts for review. Never invent contract history, "
-              "credentials, capabilities, eligibility or results.\n" + template.format(**opp, **pro))
+              "credentials, capabilities, eligibility or results. Participation does not establish "
+              "supervision, decision authority or assigned duties. Flag unsupported responsibilities "
+              "for confirmation.\n" + template.format(**opp, **pro))
     llm = client or _draft_client(provider)
     text = await llm.complete(prompt)
     if not isinstance(text, str) or not text.strip():

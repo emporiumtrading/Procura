@@ -100,3 +100,7 @@ Linux x86-64 API images and GitHub Actions use CPython 3.11. The [runtime lock](
 For an update, review the changes to the portable requirements and adjust the corresponding version pins together. Keep the Supabase client family aligned. On a disposable Linux x86-64 Python 3.11 runner, use `python scripts/ci_wheels.py --propose` to print candidate hashes. This does not rewrite or approve a lock. Review the source, release, graph changes and hashes before accepting the change. Run `python scripts/ci_wheels.py` and the complete workflow after updating both locks. An added or removed dependency must be reconciled explicitly.
 
 Compare the runtime lock checksum in both CI image records with the selected commit. The integration inventory also includes the previous API for rollback, which retains its original build process. The Python lock does not pin the base image or system libraries. Other development architectures and source installs such as the Render blueprint use portable requirements and require separate qualification.
+
+## Redacted CI evidence
+
+New synthetic-stack-images and tested-image-ids archives request a 30-day lifetime on upload. This setting does not change earlier uploads or workflow logs. The release owner must check the actual expiration timestamp and preserve any evidence subject to a hold in a restricted, independently managed location before expiry. Reconcile older archives separately with the data owner. No storage purge runs here.

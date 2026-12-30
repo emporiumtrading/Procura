@@ -43,6 +43,12 @@ MANAGED_KEYS = {
         "description": "Optional model provider. Requires the OpenAI SDK.",
         "test_url": None,
     },
+    "FREELLMAPI_API_KEY": {
+        "label": "FreeLLMAPI (synthetic sandbox)",
+        "category": "ai",
+        "description": "Dedicated local gateway token only. Never use a downstream provider key.",
+        "test_url": None,
+    },
     "GOOGLE_API_KEY": {
         "label": "Google (Gemini)",
         "category": "ai",
@@ -83,6 +89,8 @@ def _stored_keys(names):
 
 def _resolve(name, rows):
     """Only a confirmed absent override permits the configured environment fallback."""
+    if name == "FREELLMAPI_API_KEY" and not settings.gateway_sandbox:
+        return None, "unavailable"
     if rows is None:
         return None, "unavailable"
     key = f"api_key.{name}"

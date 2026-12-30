@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     GOOGLE_API_KEY: Optional[str] = None
     
+    FREELLMAPI_API_KEY: Optional[str] = Field(None, repr=False, exclude=True)
+    PROCURA_FREELLMAPI_SANDBOX: bool = False
+
+    @property
+    def gateway_sandbox(self) -> bool:
+        return self.PROCURA_FREELLMAPI_SANDBOX and self.ENVIRONMENT in {"test", "development", "staging"}
+
     # Deployment policy. A database setting or key alone cannot authorize egress.
     PROCURA_APPROVED_MODEL: str = ""
 
@@ -108,6 +115,12 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def require_production_secrets(self) -> "Settings":
         """Fail startup in production if required secrets are missing."""
+        if self.ENVIRONMENT == "production" and (
+            self.PROCURA_FREELLMAPI_SANDBOX or self.FREELLMAPI_API_KEY
+            or self.PROCURA_LLM_PROVIDER == "freellmapi"
+            or self.PROCURA_APPROVED_MODEL.startswith("freellmapi/")
+        ):
+            raise ValueError("FreeLLMAPI sandbox is prohibited in production")
         if self.ENVIRONMENT != "production":
             return self
         missing = []
