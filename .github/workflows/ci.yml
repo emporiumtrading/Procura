@@ -18,7 +18,7 @@ permissions:
 jobs:
   synthetic-stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +55,8 @@ jobs:
           persist-credentials: false
       - name: Exercise ephemeral private staging, concurrent load and recovery
         run: bash scripts/ci_stack.sh
+      - name: Record vendor scanner qualification separately from the inert fixture
+        run: python -m scripts.ci_scanner_update
       - name: Preserve staging metrics, tested images and installed API inventories
         uses: actions/upload-artifact@v4
         with:

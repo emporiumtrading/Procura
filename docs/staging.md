@@ -1,4 +1,16 @@
-# Verify a synthetic staging origin
+# Verify private staging
+
+## Temporary runner
+
+Every PR runs the synthetic-stack job on a disposable runner. The packaged API starts in staging mode with debug disabled. HTTPS on the runner loopback address serves the packaged UI and proxies the API. Local Supabase, a captured test inbox and generated credentials isolate the exercise from real accounts. The job deletes its API, proxy and frontend containers when the script exits. The hosted runner and remaining temporary data are discarded at job end. No reusable staging address or production data is required.
+
+The [load rehearsal](../scripts/ci_staging.py) checks both component revisions and readiness before starting 60 batches spaced two seconds apart. Six requests start together in each batch. Each identity must receive its own profile and the right role. The officer must see the single submission, the administrator the expected opportunity, and the viewer a denial from the audit endpoint. Timeouts, identity mismatches and unexpected responses fail the job. Read staging-load.json in the synthetic-stack-images artifact for timings. The workload exercises a small dataset at a controlled rate. It does not establish production capacity or an SLA.
+
+The browser exercises password recovery via the local inbox and rejects reuse of the link and superseded password. A separate admin session checks the dashboard, queue and audit vault against the same signed receipt after recovery. The worker drill delivers alarm and recovery events through disposable Redis to an independent synthetic receiver. Record human acknowledgment separately, including the delivery channel and run ID.
+
+The separate scanner-update.json artifact records an isolated attempt to run the Compose image's vendor updater and scan an inert string. The container receives no application credentials or files. A missing, unavailable or non-current result keeps P-20 open even if the deterministic scan tests pass. A current result covers that image at that instant only. Verify continued updates on the selected host before accepting uploads.
+
+## Approved persistent origin
 
 The manual staging-origin job targets a reviewed, single-organization Compose deployment with an HTTPS proxy and same-origin `/api`. The separate preview job builds on the runner and cannot certify a deployed hostname. Neither job runs on a pull request.
 
