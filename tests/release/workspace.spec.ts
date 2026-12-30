@@ -202,3 +202,43 @@ test('editing a provider key clears the prior result and removal needs confirmat
   expect(tests).toBe(1);
   expect(removes).toBe(1);
 });
+
+test('list views render unwrapped rows and the server decides audit verification', async ({ page }) => {
+  const user = await workspaceAccount(page);
+  let valid = true;
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/users/me')) {
+      return route.fulfill({ json: { data: { ...user, role: 'admin' } } });
+    }
+    if (path.endsWith('/verify')) {
+      return route.fulfill({ json: { success: valid, message: valid ? 'Verified' : 'Failed' } });
+    }
+    const row = {
+      id: 'fixture',
+      title: path.endsWith('/opportunities') ? 'Synthetic opportunity' : 'Synthetic submission',
+      external_ref: 'SYN-001',
+      agency: 'Fixture',
+      status: 'new',
+      source: 'fixture',
+      receipt_id: 'SYN-RECEIPT',
+      timestamp: '2026-01-01T00:00:00Z',
+    };
+    if (/\/(opportunities|submissions|audit-logs)$/.test(path)) {
+      return route.fulfill({ json: { success: true, data: [row], total: 1 } });
+    }
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto('/#/dashboard');
+  await expect(page.getByText('Synthetic opportunity', { exact: true }).first()).toBeVisible();
+  await page.goto('/#/submissions');
+  await expect(page.getByText('Synthetic submission', { exact: true }).first()).toBeVisible();
+  await page.goto('/#/audit');
+  await expect(page.getByText('SYN-RECEIPT')).toBeVisible();
+  const verify = page.getByTitle('Verify cryptographic integrity');
+  await verify.click();
+  await expect(verify).toHaveText('Verified');
+  valid = false;
+  await verify.click();
+  await expect(verify).toHaveText('Failed');
+});

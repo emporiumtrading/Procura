@@ -1,3 +1,4 @@
+import type { FollowUp, FollowUpCheck } from '../lib/contracts';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Eye,
@@ -47,12 +48,11 @@ const STATUS_CONFIG: Record<
 };
 
 const FollowUps = () => {
-  const [followUps, setFollowUps] = useState<any[]>([]);
-  const [_total, setTotal] = useState(0);
+  const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [checkHistory, setCheckHistory] = useState<any[]>([]);
+  const [checkHistory, setCheckHistory] = useState<FollowUpCheck[]>([]);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,6 @@ const FollowUps = () => {
       const res = await api.listFollowUps({ status: statusFilter || undefined });
       if (res.data) {
         setFollowUps(Array.isArray(res.data) ? res.data : []);
-        setTotal(res.total ?? (Array.isArray(res.data) ? res.data.length : 0));
       }
     } catch {
       setError('Failed to load follow-ups. Please try again.');

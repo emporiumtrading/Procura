@@ -173,8 +173,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
 
       return { error };
-    } catch (err: any) {
-      return { error: { message: err.message || 'Authentication failed' } as AuthError };
+    } catch (err) {
+      return { error: { message: err instanceof Error && err.message ? err.message : 'Authentication failed' } as AuthError };
     }
   };
 

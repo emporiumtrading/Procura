@@ -29,7 +29,6 @@ import {
   formatDate,
   formatStatus,
   getOpportunityCategory,
-  getPrimaryLink,
   getSamNoticeUrl,
   getSamSearchUrl,
   getSourceBadgeClass,
@@ -144,7 +143,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return '';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return '';
-      const value = (parsed as any).search;
+      const value = parsed.search;
       return typeof value === 'string' ? value : '';
     } catch {
       return '';
@@ -157,7 +156,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'all';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'all';
-      const value = (parsed as any).statusFilter;
+      const value = parsed.statusFilter;
       if (
         value === 'all' ||
         value === 'new' ||
@@ -180,7 +179,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'all';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'all';
-      const value = (parsed as any).sourceFilter;
+      const value = parsed.sourceFilter;
       return typeof value === 'string' && value.length > 0 ? value : 'all';
     } catch {
       return 'all';
@@ -196,7 +195,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'any';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'any';
-      const value = (parsed as any).minFitScore;
+      const value = parsed.minFitScore;
       if (value === 'any') return 'any';
       const n = typeof value === 'number' ? value : Number(value);
       return Number.isFinite(n) ? n : 'any';
@@ -218,7 +217,12 @@ const Dashboard: React.FC = () => {
       if (!raw) return DEFAULT_COLUMNS;
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return DEFAULT_COLUMNS;
-      return { ...DEFAULT_COLUMNS, ...(parsed as any) };
+      const restored = { ...DEFAULT_COLUMNS };
+      for (const key of Object.keys(restored) as ColumnKey[]) {
+        const flag = parsed[key];
+        if (typeof flag === 'boolean') restored[key] = flag;
+      }
+      return restored;
     } catch {
       return DEFAULT_COLUMNS;
     }
@@ -335,9 +339,9 @@ const Dashboard: React.FC = () => {
             : typeof raw === 'number'
               ? raw
               : Number(raw);
-        if (!Number.isFinite(v as any)) return false;
-        if (minValue !== null && (v as number) < minValue) return false;
-        if (maxValue !== null && (v as number) > maxValue) return false;
+        if (v === null || !Number.isFinite(v)) return false;
+        if (minValue !== null && v < minValue) return false;
+        if (maxValue !== null && v > maxValue) return false;
       }
 
       return true;
@@ -416,7 +420,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const list = (response.data as any)?.data ?? [];
+    const list = Array.isArray(response.data) ? response.data : [];
     setOpportunities(list);
     setSelectedIds(new Set());
     setIsLoading(false);
@@ -536,7 +540,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    setNotice({ kind: 'success', message: (response.data as any)?.message ?? 'Sync completed.' });
+    setNotice({ kind: 'success', message: response.data?.message ?? 'Sync completed.' });
     await loadOpportunities();
     setIsSyncing(false);
   };
@@ -599,7 +603,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const submissionId = (response.data as any)?.id as string | undefined;
+    const submissionId = response.data?.id as string | undefined;
     if (!submissionId) {
       setNotice({ kind: 'error', message: 'Workspace created, but no submission id returned.' });
       setIsCreatingWorkspace(false);
@@ -638,7 +642,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const submissionId = (subRes.data as any)?.id as string | undefined;
+    const submissionId = subRes.data?.id as string | undefined;
     if (!submissionId) {
       setNotice({ kind: 'error', message: 'Workspace created but no submission id returned.' });
       setIsQuickPursuing(false);
@@ -925,7 +929,7 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="filter-status"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as any)}
+                  onChange={(e) => setStatusFilter(e.target.value)}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="all">All statuses</option>
@@ -1005,7 +1009,10 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="sort-select"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
+                  onChange={(e) => {
+                          const value = e.target.value;
+                          if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                        }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>
@@ -1280,8 +1287,6 @@ const Dashboard: React.FC = () => {
                           {paginatedOpportunities.map((opp) => {
                             const meta = extractContractMetadata(opp);
                             const category = getOpportunityCategory(opp);
-                            const links = extractLinks(opp);
-                            const primaryLink = getPrimaryLink(opp);
 
                             return (
                               <tr
@@ -1504,7 +1509,6 @@ const Dashboard: React.FC = () => {
                     const links = extractLinks(selectedOpportunity);
                     const category = getOpportunityCategory(selectedOpportunity);
                     const dueInDays = daysUntil(selectedOpportunity.due_date);
-                    const primaryLink = getPrimaryLink(selectedOpportunity);
                     const samSearchUrl = getSamSearchUrl(selectedOpportunity);
 
                     return (
@@ -1903,7 +1907,7 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="filter-status"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as any)}
+                  onChange={(e) => setStatusFilter(e.target.value)}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="all">All statuses</option>
@@ -1983,7 +1987,10 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="sort-select"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
+                  onChange={(e) => {
+                          const value = e.target.value;
+                          if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                        }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>
@@ -2224,8 +2231,6 @@ const Dashboard: React.FC = () => {
                       {paginatedOpportunities.map((opp) => {
                         const meta = extractContractMetadata(opp);
                         const category = getOpportunityCategory(opp);
-                        const links = extractLinks(opp);
-                        const primaryLink = getPrimaryLink(opp);
 
                         return (
                           <tr
@@ -2451,7 +2456,6 @@ const Dashboard: React.FC = () => {
                       const links = extractLinks(selectedOpportunity);
                       const category = getOpportunityCategory(selectedOpportunity);
                       const dueInDays = daysUntil(selectedOpportunity.due_date);
-                      const primaryLink = getPrimaryLink(selectedOpportunity);
                       const samSearchUrl = getSamSearchUrl(selectedOpportunity);
 
                       return (

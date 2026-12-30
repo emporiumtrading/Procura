@@ -1,3 +1,4 @@
+import type { APIKeyInfo, GeneralSettings } from '../lib/contracts';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Key,
@@ -19,23 +20,6 @@ import {
   Settings as SettingsIcon,
 } from 'lucide-react';
 import { api } from '../lib/api';
-
-interface APIKeyInfo {
-  label: string;
-  category: string;
-  description: string;
-  configured: boolean;
-  source: string | null;
-}
-
-interface GeneralSettings {
-  llm_provider: string;
-  llm_model: string;
-  llm_temperature: number;
-  llm_max_tokens: number;
-  environment: string;
-  debug: boolean;
-}
 
 type TestResult = { success: boolean; message?: string; error?: string } | null;
 

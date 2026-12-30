@@ -1,3 +1,4 @@
+import type { LibraryDocument } from '../lib/contracts';
 import { useState, useEffect, useCallback } from 'react';
 import {
   FileText,
@@ -33,7 +34,7 @@ const DocumentLibrary = () => {
   const { user, role } = useAuth();
   const canUpload = role === 'admin' || role === 'contract_officer';
   const canArchive = (owner: string) => role === 'admin' || (canUpload && user?.id === owner);
-  const [documents, setDocuments] = useState<any[]>([]);
+  const [documents, setDocuments] = useState<LibraryDocument[]>([]);
   const safeDocuments = Array.isArray(documents) ? documents : [];
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -41,7 +42,6 @@ const DocumentLibrary = () => {
   const [category, setCategory] = useState('');
   const [showUpload, setShowUpload] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [_selectedDoc, setSelectedDoc] = useState<unknown>(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,21 +59,9 @@ const DocumentLibrary = () => {
         search: search || undefined,
       });
       if (res.error) throw new Error('Document list unavailable');
-      const raw = res.data;
-      let list: any[] = [];
-      let totalCount: number;
-      if (Array.isArray(raw)) {
-        list = raw;
-        totalCount = raw.length;
-      } else if (raw && typeof raw === 'object' && 'data' in raw) {
-        const payload = raw as { data?: unknown[]; total?: number };
-        list = Array.isArray(payload.data) ? payload.data : [];
-        totalCount = typeof payload.total === 'number' ? payload.total : list.length;
-      } else {
-        totalCount = 0;
-      }
+      const list = Array.isArray(res.data) ? res.data : [];
       setDocuments(list);
-      setTotal(totalCount);
+      setTotal(res.total ?? list.length);
     } catch {
       setError('Failed to load documents. Please try again.');
     } finally {

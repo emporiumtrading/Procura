@@ -1,3 +1,8 @@
+import type * as DTO from './contracts';
+import type { OpportunityRecord } from './dashboard';
+
+type KeyChange = { success: boolean; key: string };
+
 /**
  * Procura API Client
  * Handles all communication with the backend API
@@ -12,7 +17,8 @@ interface APIResponse<T> {
   /** Present when backend returns { data, total } for list endpoints */
   total?: number;
   /** Present when backend returns { data, checks } for get-follow-up */
-  checks?: unknown[];
+  checks?: DTO.FollowUpCheck[];
+  configured?: boolean;
 }
 
 async function fileDigest(file: Blob) {
@@ -38,7 +44,7 @@ class ProcuraAPI {
   private async request<T>(
     method: string,
     endpoint: string,
-    body?: any,
+    body?: unknown,
     retries = 2,
     timeoutMs = 30_000
   ): Promise<APIResponse<T>> {
@@ -63,15 +69,17 @@ class ProcuraAPI {
         });
 
         const contentType = response.headers.get('content-type') || '';
-        const data = contentType.includes('application/json') ? await response.json() : null;
+        const data: unknown = contentType.includes('application/json') ? await response.json() : null;
 
         if (!response.ok) {
+          const problem = data && typeof data === 'object' ? data as Record<string, unknown> : {};
+          const reason = [problem.detail, problem.message].find((value): value is string =>
+            typeof value === 'string' && value.length > 0);
           // Don't retry 4xx errors (client errors)
           if (response.status >= 400 && response.status < 500) {
             return {
               error:
-                (data as any)?.detail ||
-                (data as any)?.message ||
+                reason ||
                 `Request failed with status ${response.status}`,
               status: response.status,
               data: data as T,
@@ -86,8 +94,7 @@ class ProcuraAPI {
 
           return {
             error:
-              (data as any)?.detail ||
-              (data as any)?.message ||
+              reason ||
               `Server error (${response.status})`,
             status: response.status,
             data: data as T,
@@ -109,6 +116,7 @@ class ProcuraAPI {
           data: (parsed?.data ?? data) as T,
           status: response.status,
         };
+        if (typeof parsed?.configured === 'boolean') out.configured = parsed.configured;
         if (typeof parsed?.total === 'number') out.total = parsed.total;
         if (Array.isArray(parsed?.checks)) out.checks = parsed.checks;
         return out;
@@ -177,11 +185,11 @@ class ProcuraAPI {
     if (params?.search) query.set('search', params.search);
 
     // 60 s: backend may be cold-starting on Render free tier
-    return this.request<any>('GET', `/opportunities?${query.toString()}`, undefined, 2, 60_000);
+    return this.request<OpportunityRecord[]>('GET', `/opportunities?${query.toString()}`, undefined, 2, 60_000);
   }
 
   async getOpportunity(id: string) {
-    return this.request<any>('GET', `/opportunities/${id}`);
+    return this.request<OpportunityRecord>('GET', `/opportunities/${id}`);
   }
 
   async createOpportunity(data: {
@@ -195,27 +203,27 @@ class ProcuraAPI {
     naics_code?: string;
     set_aside?: string;
     estimated_value?: number;
-    raw_data?: Record<string, any>;
+    raw_data?: Record<string, unknown>;
   }) {
-    return this.request<any>('POST', '/opportunities', data);
+    return this.request<OpportunityRecord>('POST', '/opportunities', data);
   }
 
-  async updateOpportunity(id: string, data: any) {
-    return this.request<any>('PATCH', `/opportunities/${id}`, data);
+  async updateOpportunity(id: string, data: Record<string, unknown>) {
+    return this.request<OpportunityRecord>('PATCH', `/opportunities/${id}`, data);
   }
 
   async qualifyOpportunity(id: string) {
-    return this.request<any>('POST', `/opportunities/${id}/qualify`);
+    return this.request<OpportunityRecord & DTO.Qualification>('POST', `/opportunities/${id}/qualify`);
   }
 
   async disqualifyOpportunity(id: string, reason?: string) {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : '';
-    return this.request<any>('PATCH', `/opportunities/${id}/disqualify${query}`);
+    return this.request<OpportunityRecord>('PATCH', `/opportunities/${id}/disqualify${query}`);
   }
 
   async triggerSync(connector_name?: string) {
     // 90 s: connectors run in parallel but external APIs can be slow
-    return this.request<any>('POST', '/opportunities/sync', { connector_name }, 0, 90_000);
+    return this.request<{ message?: string }>('POST', '/opportunities/sync', { connector_name }, 0, 90_000);
   }
 
   // ============================================
@@ -238,11 +246,11 @@ class ProcuraAPI {
     if (params?.owner_id) query.set('owner_id', params.owner_id);
     if (params?.search) query.set('search', params.search);
 
-    return this.request<any>('GET', `/submissions?${query.toString()}`);
+    return this.request<DTO.SubmissionSummary[]>('GET', `/submissions?${query.toString()}`);
   }
 
   async getSubmission(id: string) {
-    return this.request<any>('GET', `/submissions/${id}`);
+    return this.request<unknown>('GET', `/submissions/${id}`);
   }
 
   async createSubmission(data: {
@@ -252,11 +260,11 @@ class ProcuraAPI {
     title?: string;
     notes?: string;
   }) {
-    return this.request<any>('POST', '/submissions', data);
+    return this.request<DTO.SubmissionSummary>('POST', '/submissions', data);
   }
 
-  async updateSubmission(id: string, data: any) {
-    return this.request<any>('PATCH', `/submissions/${id}`, data);
+  async updateSubmission(id: string, data: Record<string, unknown>) {
+    return this.request<unknown>('PATCH', `/submissions/${id}`, data);
   }
 
   // ============================================
@@ -264,15 +272,15 @@ class ProcuraAPI {
   // ============================================
 
   async getConnectors() {
-    return this.request<any[]>('GET', '/connectors');
+    return this.request<DTO.Connector[]>('GET', '/connectors');
   }
 
   async getConnector(id: string) {
-    return this.request<any>('GET', `/connectors/${id}`);
+    return this.request<DTO.Connector>('GET', `/connectors/${id}`);
   }
 
   async testConnector(id: string) {
-    return this.request<any>('POST', `/connectors/${id}/test`);
+    return this.request<unknown>('POST', `/connectors/${id}/test`);
   }
 
   async createConnector(data: {
@@ -284,23 +292,23 @@ class ProcuraAPI {
     schedule_cron?: string;
     rate_limit_per_min?: number;
   }) {
-    return this.request<any>('POST', '/connectors', data);
+    return this.request<unknown>('POST', '/connectors', data);
   }
 
-  async updateConnector(id: string, data: any) {
-    return this.request<any>('PATCH', `/connectors/${id}`, data);
+  async updateConnector(id: string, data: Record<string, unknown>) {
+    return this.request<unknown>('PATCH', `/connectors/${id}`, data);
   }
 
   async rotateConnectorCredentials(id: string, newCredentials: Record<string, string>) {
-    return this.request<any>('POST', `/connectors/${id}/rotate`, newCredentials);
+    return this.request<unknown>('POST', `/connectors/${id}/rotate`, newCredentials);
   }
 
   async revokeConnector(id: string) {
-    return this.request<any>('DELETE', `/connectors/${id}`);
+    return this.request<unknown>('DELETE', `/connectors/${id}`);
   }
 
   async getConnectorRuns(id: string, limit: number = 50) {
-    return this.request<any>('GET', `/connectors/${id}/runs?limit=${limit}`);
+    return this.request<DTO.ConnectorRun[]>('GET', `/connectors/${id}/runs?limit=${limit}`);
   }
 
   // ============================================
@@ -313,11 +321,11 @@ class ProcuraAPI {
     if (params?.submission_id) query.set('submission_id', params.submission_id);
     if (params?.portal) query.set('portal', params.portal);
 
-    return this.request<any>('GET', `/audit-logs?${query.toString()}`);
+    return this.request<Record<string, unknown>[]>('GET', `/audit-logs?${query.toString()}`);
   }
 
   async verifyAuditLog(id: string) {
-    return this.request<any>('GET', `/audit-logs/${id}/verify`);
+    return this.request<{ success: boolean; message?: string }>('GET', `/audit-logs/${id}/verify`);
   }
 
   // ============================================
@@ -331,7 +339,7 @@ class ProcuraAPI {
     if (params?.page_size !== undefined) query.set('page_size', params.page_size.toString());
 
     const qs = query.toString();
-    return this.request<any>('GET', `/feeds/news${qs ? `?${qs}` : ''}`);
+    return this.request<DTO.NewsFeedData>('GET', `/feeds/news${qs ? `?${qs}` : ''}`);
   }
 
   // ============================================
@@ -339,76 +347,76 @@ class ProcuraAPI {
   // ============================================
 
   async getAdminMetrics() {
-    return this.request<any>('GET', '/admin/metrics');
+    return this.request<DTO.AdminMetrics>('GET', '/admin/metrics');
   }
 
   async getSystemSettings() {
-    return this.request<any>('GET', '/admin/settings');
+    return this.request<unknown>('GET', '/admin/settings');
   }
 
-  async updateSystemSetting(key: string, value: any) {
-    return this.request<any>('PUT', `/admin/settings/${key}`, { value });
+  async updateSystemSetting(key: string, value: unknown) {
+    return this.request<unknown>('PUT', `/admin/settings/${key}`, { value });
   }
 
   async getFeatureFlags() {
-    return this.request<any>('GET', '/admin/feature-flags');
+    return this.request<unknown>('GET', '/admin/feature-flags');
   }
 
   async updateFeatureFlag(key: string, enabled: boolean, description?: string) {
-    return this.request<any>('PUT', `/admin/feature-flags/${key}`, { enabled, description });
+    return this.request<unknown>('PUT', `/admin/feature-flags/${key}`, { enabled, description });
   }
 
   async getDiscoveryConfig() {
-    return this.request<any>('GET', '/admin/discovery/config');
+    return this.request<DTO.DiscoveryConfig>('GET', '/admin/discovery/config');
   }
 
-  async updateDiscoveryConfig(config: { settings: Record<string, any> }) {
-    return this.request<any>('PUT', '/admin/discovery/config', config);
+  async updateDiscoveryConfig(config: { settings: Record<string, unknown> }) {
+    return this.request<unknown>('PUT', '/admin/discovery/config', config);
   }
 
   async triggerDiscovery(source?: string) {
-    return this.request<any>('POST', '/admin/discovery/trigger', { source });
+    return this.request<unknown>('POST', '/admin/discovery/trigger', { source });
   }
 
   async getAIConfig() {
-    return this.request<any>('GET', '/admin/ai/config');
+    return this.request<DTO.AIConfig>('GET', '/admin/ai/config');
   }
 
   async testAIConnection() {
-    return this.request<any>('POST', '/admin/ai/test');
+    return this.request<unknown>('POST', '/admin/ai/test');
   }
 
   async getWorkflowConfig() {
-    return this.request<any>('GET', '/admin/workflows/config');
+    return this.request<unknown>('GET', '/admin/workflows/config');
   }
 
   async updateWorkflowConfig(config: {
     autonomy_enabled: boolean;
     autonomy_threshold: number;
-    approval_steps?: any[];
+    approval_steps?: unknown[];
   }) {
-    return this.request<any>('PUT', '/admin/workflows/config', config);
+    return this.request<unknown>('PUT', '/admin/workflows/config', config);
   }
 
   async getSystemSetting(key: string) {
-    return this.request<any>('GET', `/admin/settings/${key}`);
+    return this.request<unknown>('GET', `/admin/settings/${key}`);
   }
 
   async deleteSystemSetting(key: string) {
-    return this.request<any>('DELETE', `/admin/settings/${key}`);
+    return this.request<unknown>('DELETE', `/admin/settings/${key}`);
   }
 
   async getJobs(status?: string) {
     const query = status ? `?status=${status}` : '';
-    return this.request<any>('GET', `/admin/jobs${query}`);
+    return this.request<unknown>('GET', `/admin/jobs${query}`);
   }
 
   async retryJob(jobId: string) {
-    return this.request<any>('POST', `/admin/jobs/${jobId}/retry`);
+    return this.request<unknown>('POST', `/admin/jobs/${jobId}/retry`);
   }
 
   async clearCache(cacheType?: string) {
-    return this.request<any>('POST', '/admin/cache/clear', { cache_type: cacheType });
+    return this.request<unknown>('POST', '/admin/cache/clear', { cache_type: cacheType });
   }
 
   // ============================================
@@ -416,15 +424,15 @@ class ProcuraAPI {
   // ============================================
 
   async exportOpportunities(format: 'json' | 'csv' = 'json') {
-    return this.request<any>('GET', `/admin/export/opportunities?format=${format}`);
+    return this.request<unknown>('GET', `/admin/export/opportunities?format=${format}`);
   }
 
   async exportSubmissions(format: 'json' | 'csv' = 'json') {
-    return this.request<any>('GET', `/admin/export/submissions?format=${format}`);
+    return this.request<unknown>('GET', `/admin/export/submissions?format=${format}`);
   }
 
   async exportAuditLogs(format: 'json' | 'csv' = 'json') {
-    return this.request<any>('GET', `/admin/export/audit-logs?format=${format}`);
+    return this.request<Record<string, unknown>[]>('GET', `/admin/export/audit-logs?format=${format}`);
   }
 
   // ============================================
@@ -432,23 +440,23 @@ class ProcuraAPI {
   // ============================================
 
   async getUsers() {
-    return this.request<any[]>('GET', '/admin/users');
+    return this.request<DTO.User[]>('GET', '/admin/users');
   }
 
   async getUser(id: string) {
-    return this.request<any>('GET', `/admin/users/${id}`);
+    return this.request<Pick<DTO.User, 'id' | 'role' | 'email'>>('GET', `/admin/users/${id}`);
   }
 
-  async updateUser(id: string, data: any) {
-    return this.request<any>('PATCH', `/admin/users/${id}`, data);
+  async updateUser(id: string, data: Record<string, unknown>) {
+    return this.request<unknown>('PATCH', `/admin/users/${id}`, data);
   }
 
   async inviteUser(email: string, role: string) {
-    return this.request<any>('POST', '/admin/users/invite', { email, role });
+    return this.request<unknown>('POST', '/admin/users/invite', { email, role });
   }
 
   async deleteUser(id: string) {
-    return this.request<any>('DELETE', `/admin/users/${id}`);
+    return this.request<unknown>('DELETE', `/admin/users/${id}`);
   }
 
   // ============================================
@@ -456,27 +464,27 @@ class ProcuraAPI {
   // ============================================
 
   async getAPIKeys() {
-    return this.request<any>('GET', '/settings/api-keys');
+    return this.request<{ keys: Record<string, DTO.APIKeyInfo> }>('GET', '/settings/api-keys');
   }
 
   async updateAPIKey(keyName: string, value: string) {
-    return this.request<any>('PUT', `/settings/api-keys/${keyName}`, { value });
+    return this.request<KeyChange>('PUT', `/settings/api-keys/${keyName}`, { value });
   }
 
   async bulkUpdateAPIKeys(keys: Record<string, string>) {
-    return this.request<any>('PUT', '/settings/api-keys', { keys });
+    return this.request<unknown>('PUT', '/settings/api-keys', { keys });
   }
 
   async deleteAPIKey(keyName: string) {
-    return this.request<any>('DELETE', `/settings/api-keys/${keyName}`);
+    return this.request<KeyChange>('DELETE', `/settings/api-keys/${keyName}`);
   }
 
   async testAPIKey(keyName: string) {
-    return this.request<any>('POST', `/settings/api-keys/${keyName}/test`);
+    return this.request<{ success: boolean; message?: string; model?: string; provider?: string }>('POST', `/settings/api-keys/${keyName}/test`);
   }
 
   async getGeneralSettings() {
-    return this.request<any>('GET', '/settings/general');
+    return this.request<DTO.GeneralSettings>('GET', '/settings/general');
   }
 
   async updateGeneralSettings(data: {
@@ -485,15 +493,15 @@ class ProcuraAPI {
     llm_temperature?: number;
     llm_max_tokens?: number;
   }) {
-    return this.request<any>('PUT', '/settings/general', data);
+    return this.request<{ success: boolean; updated: Partial<DTO.GeneralSettings> }>('PUT', '/settings/general', data);
   }
 
   async reloadSettings() {
-    return this.request<any>('POST', '/settings/reload');
+    return this.request<unknown>('POST', '/settings/reload');
   }
 
   async getAutomationStatus() {
-    return this.request<any>('GET', '/settings/automation/status');
+    return this.request<Record<string, boolean>>('GET', '/settings/automation/status');
   }
 
   async approveSubmission(id: string, step: string, version: number, notes?: string) {
@@ -501,18 +509,18 @@ class ProcuraAPI {
     query.set('step', step);
     query.set('version', String(version));
     if (notes) query.set('notes', notes);
-    return this.request<any>('POST', `/submissions/${id}/approve?${query.toString()}`);
+    return this.request<unknown>('POST', `/submissions/${id}/approve?${query.toString()}`);
   }
 
   async rejectSubmission(id: string, reason: string, version: number) {
-    return this.request<any>(
+    return this.request<unknown>(
       'POST',
       `/submissions/${id}/reject?version=${version}&reason=${encodeURIComponent(reason)}`
     );
   }
 
   async finalizeSubmission(id: string, dry_run: boolean = false) {
-    return this.request<any>('POST', `/submissions/${id}/finalize?dry_run=${dry_run}`);
+    return this.request<unknown>('POST', `/submissions/${id}/finalize?dry_run=${dry_run}`);
   }
 
   async recordReceipt(
@@ -575,14 +583,14 @@ class ProcuraAPI {
   }
 
   async updateSubmissionTask(submissionId: string, taskId: string, completed: boolean) {
-    return this.request<any>(
+    return this.request<unknown>(
       'PATCH',
       `/submissions/${submissionId}/tasks/${taskId}?completed=${completed}`
     );
   }
 
   async syncSubmissionOpportunity(submissionId: string) {
-    return this.request<any>('POST', `/submissions/${submissionId}/sync-opportunity`);
+    return this.request<unknown>('POST', `/submissions/${submissionId}/sync-opportunity`);
   }
 
   // ============================================
@@ -602,11 +610,11 @@ class ProcuraAPI {
     if (params?.tags) query.set('tags', params.tags);
     if (params?.page) query.set('page', String(params.page));
     if (params?.limit) query.set('limit', String(params.limit));
-    return this.request<any>('GET', `/documents?${query.toString()}`);
+    return this.request<DTO.LibraryDocument[]>('GET', `/documents?${query.toString()}`);
   }
 
   async getDocument(id: string) {
-    return this.request<any>('GET', `/documents/${id}`);
+    return this.request<DTO.LibraryDocument>('GET', `/documents/${id}`);
   }
 
   private async uploadVerified(path: string, body: FormData, submissionId?: string) {
@@ -661,25 +669,25 @@ class ProcuraAPI {
     return this.uploadVerified(`/documents/${documentId}/new-version`, formData);
   }
 
-  async updateDocument(id: string, data: Record<string, any>) {
+  async updateDocument(id: string, data: Record<string, unknown>) {
     const query = new URLSearchParams();
     Object.entries(data).forEach(([k, v]) => {
       if (v !== undefined) query.set(k, String(v));
     });
-    return this.request<any>('PATCH', `/documents/${id}?${query.toString()}`);
+    return this.request<unknown>('PATCH', `/documents/${id}?${query.toString()}`);
   }
 
   async deleteDocument(id: string) {
-    return this.request<any>('DELETE', `/documents/${id}`);
+    return this.request<{ status: string }>('DELETE', `/documents/${id}`);
   }
 
   async linkDocumentToSubmission(documentId: string, submissionId: string, notes?: string) {
     const query = notes ? `?notes=${encodeURIComponent(notes)}` : '';
-    return this.request<any>('POST', `/documents/${documentId}/link/${submissionId}${query}`);
+    return this.request<unknown>('POST', `/documents/${documentId}/link/${submissionId}${query}`);
   }
 
   async unlinkDocumentFromSubmission(documentId: string, submissionId: string) {
-    return this.request<any>('DELETE', `/documents/${documentId}/link/${submissionId}`);
+    return this.request<unknown>('DELETE', `/documents/${documentId}/link/${submissionId}`);
   }
 
   // ============================================
@@ -691,15 +699,15 @@ class ProcuraAPI {
     if (params?.status) query.set('status', params.status);
     if (params?.submission_id) query.set('submission_id', params.submission_id);
     if (params?.page) query.set('page', String(params.page));
-    return this.request<any>('GET', `/follow-ups?${query.toString()}`);
+    return this.request<DTO.FollowUp[]>('GET', `/follow-ups?${query.toString()}`);
   }
 
   async getFollowUp(id: string) {
-    return this.request<any>('GET', `/follow-ups/${id}`);
+    return this.request<DTO.FollowUp>('GET', `/follow-ups/${id}`);
   }
 
   async createFollowUp(submissionId: string, checkIntervalHours: number = 24) {
-    return this.request<any>(
+    return this.request<unknown>(
       'POST',
       `/follow-ups?submission_id=${submissionId}&check_interval_hours=${checkIntervalHours}`
     );
@@ -713,15 +721,15 @@ class ProcuraAPI {
     Object.entries(data).forEach(([k, v]) => {
       if (v !== undefined) query.set(k, String(v));
     });
-    return this.request<any>('PATCH', `/follow-ups/${id}?${query.toString()}`);
+    return this.request<unknown>('PATCH', `/follow-ups/${id}?${query.toString()}`);
   }
 
   async triggerFollowUpCheck(id: string) {
-    return this.request<any>('POST', `/follow-ups/${id}/check-now`);
+    return this.request<unknown>('POST', `/follow-ups/${id}/check-now`);
   }
 
   async deleteFollowUp(id: string) {
-    return this.request<any>('DELETE', `/follow-ups/${id}`);
+    return this.request<unknown>('DELETE', `/follow-ups/${id}`);
   }
 
   // ============================================
@@ -741,15 +749,15 @@ class ProcuraAPI {
     if (params?.submission_id) query.set('submission_id', params.submission_id);
     if (params?.search) query.set('search', params.search);
     if (params?.page) query.set('page', String(params.page));
-    return this.request<any>('GET', `/correspondence?${query.toString()}`);
+    return this.request<DTO.CorrespondenceItem[]>('GET', `/correspondence?${query.toString()}`);
   }
 
   async getCorrespondenceStats() {
-    return this.request<any>('GET', '/correspondence/stats');
+    return this.request<DTO.CorrespondenceStats>('GET', '/correspondence/stats');
   }
 
   async getCorrespondence(id: string) {
-    return this.request<any>('GET', `/correspondence/${id}`);
+    return this.request<DTO.CorrespondenceItem>('GET', `/correspondence/${id}`);
   }
 
   async createCorrespondence(data: {
@@ -763,19 +771,19 @@ class ProcuraAPI {
     award_amount?: number;
     contract_number?: string;
   }) {
-    return this.request<any>('POST', '/correspondence', data);
+    return this.request<unknown>('POST', '/correspondence', data);
   }
 
   async updateCorrespondenceStatus(id: string, status: string) {
-    return this.request<any>('PATCH', `/correspondence/${id}/status?new_status=${status}`);
+    return this.request<unknown>('PATCH', `/correspondence/${id}/status?new_status=${status}`);
   }
 
   async respondToCorrespondence(id: string, notes: string) {
-    return this.request<any>('POST', `/correspondence/${id}/respond`, { response_notes: notes });
+    return this.request<unknown>('POST', `/correspondence/${id}/respond`, { response_notes: notes });
   }
 
   async aiAnalyzeCorrespondence(id: string) {
-    return this.request<any>('POST', `/correspondence/${id}/ai-analyze`);
+    return this.request<unknown>('POST', `/correspondence/${id}/ai-analyze`);
   }
 
   // ============================================
@@ -783,18 +791,18 @@ class ProcuraAPI {
   // ============================================
 
   async listNotifications(unreadOnly: boolean = false, page: number = 1) {
-    return this.request<any>(
+    return this.request<DTO.Notification[]>(
       'GET',
       `/correspondence/notifications/list?unread_only=${unreadOnly}&page=${page}`
     );
   }
 
   async markNotificationRead(id: string) {
-    return this.request<any>('PATCH', `/correspondence/notifications/${id}/read`);
+    return this.request<unknown>('PATCH', `/correspondence/notifications/${id}/read`);
   }
 
   async markAllNotificationsRead() {
-    return this.request<any>('POST', '/correspondence/notifications/mark-all-read');
+    return this.request<unknown>('POST', '/correspondence/notifications/mark-all-read');
   }
 
   // ============================================
@@ -802,7 +810,7 @@ class ProcuraAPI {
   // ============================================
 
   async getCompanyProfile() {
-    return this.request<any>('GET', '/company-profile');
+    return this.request<DTO.CompanyProfileData>('GET', '/company-profile');
   }
 
   async saveCompanyProfile(profile: {
@@ -831,7 +839,7 @@ class ProcuraAPI {
     preferred_agencies: string[];
     excluded_set_asides: string[];
   }) {
-    return this.request<any>('PUT', '/company-profile', profile);
+    return this.request<unknown>('PUT', '/company-profile', profile);
   }
 
   // ============================================
@@ -859,7 +867,7 @@ class ProcuraAPI {
 
   async getPipelineView() {
     return this.request<{
-      stages: Record<string, any[]>;
+      stages: Record<string, DTO.PipelineCard[]>;
       totals: Record<string, number>;
       pipeline_config: {
         mode: string;
@@ -885,7 +893,7 @@ class ProcuraAPI {
     auto_threshold?: number;
     max_auto_value?: number;
   }) {
-    return this.request<any>('PUT', '/admin/pipeline/config', config);
+    return this.request<unknown>('PUT', '/admin/pipeline/config', config);
   }
 
   // ============================================
@@ -893,7 +901,7 @@ class ProcuraAPI {
   // ============================================
 
   async getMarketSummary(naics_codes: string) {
-    return this.request<any>(
+    return this.request<DTO.SummaryData>(
       'GET',
       `/market-intel/summary?naics_codes=${encodeURIComponent(naics_codes)}`
     );
@@ -902,18 +910,18 @@ class ProcuraAPI {
   async getNaicsAnalysis(naics_code: string, fiscal_year?: number, limit: number = 10) {
     const query = new URLSearchParams({ limit: String(limit) });
     if (fiscal_year) query.set('fiscal_year', String(fiscal_year));
-    return this.request<any>('GET', `/market-intel/naics/${naics_code}?${query.toString()}`);
+    return this.request<DTO.NaicsData>('GET', `/market-intel/naics/${naics_code}?${query.toString()}`);
   }
 
   async getIncumbents(naics_codes: string, limit: number = 15) {
-    return this.request<any>(
+    return this.request<DTO.IncumbentData>(
       'GET',
       `/market-intel/incumbents?naics_codes=${encodeURIComponent(naics_codes)}&limit=${limit}`
     );
   }
 
   async getAgencyTrend(name: string, years: number = 3) {
-    return this.request<any>(
+    return this.request<DTO.AgencyTrendData>(
       'GET',
       `/market-intel/agency?name=${encodeURIComponent(name)}&years=${years}`
     );

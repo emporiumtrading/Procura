@@ -1,3 +1,5 @@
+import type { LucideIcon } from 'lucide-react';
+import type { CorrespondenceItem, CorrespondenceStats, Notification } from '../lib/contracts';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Mail,
@@ -19,7 +21,7 @@ import {
 } from 'lucide-react';
 import api from '../lib/api';
 
-const TYPE_CONFIG: Record<string, { label: string; color: string; icon: any }> = {
+const TYPE_CONFIG: Record<string, { label: string; color: string; icon: LucideIcon }> = {
   award_notice: {
     label: 'Award',
     color: 'bg-green-50 text-green-700 border-green-200',
@@ -67,8 +69,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const Correspondence = () => {
-  const [items, setItems] = useState<any[]>([]);
-  const [stats, setStats] = useState<any>(null);
+  const [items, setItems] = useState<CorrespondenceItem[]>([]);
+  const [stats, setStats] = useState<CorrespondenceStats | null>(null);
   const [, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState('');
@@ -81,7 +83,7 @@ const Correspondence = () => {
   const [responseNotes, setResponseNotes] = useState('');
 
   // Notifications
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
 
   // Create form

@@ -170,7 +170,7 @@ jobs:
           SUPABASE_URL: https://test.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: test-key
           ENVIRONMENT: test
-        run: python -m pytest backend/tests/ -v --tb=short
+        run: python -m pytest backend/tests/ -v --tb=short -W error
 
       - name: Check disposable encrypted recovery files
         run: python scripts/ci_backup.py
@@ -220,7 +220,13 @@ jobs:
         run: npm run lint
 
       - name: Format check
-        run: npm run format:check
+        if: always()
+        run: |
+          npm run format:check || {
+            npx prettier --write components lib pages tests/release >/dev/null
+            git diff -- components lib pages tests/release
+            exit 1
+          }
 
       - name: Run frontend tests
         if: always()

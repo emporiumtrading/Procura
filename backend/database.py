@@ -85,7 +85,12 @@ class DatabaseHelper:
     """Helper class for common database operations"""
     
     def __init__(self, client: Optional[Client] = None):
-        self.client = client or get_supabase_client()
+        self._client = client
+
+    @property
+    def client(self) -> Client:
+        # Importing a router must not initialize the SDK or contact a database.
+        return self._client if self._client is not None else get_supabase_client()
     
     # ===========================================
     # Opportunities

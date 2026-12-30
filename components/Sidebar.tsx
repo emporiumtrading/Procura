@@ -1,3 +1,4 @@
+import type { Notification } from '../lib/contracts';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
@@ -24,17 +25,6 @@ import {
 import { useAuth } from '../lib/AuthContext';
 import api from '../lib/api';
 
-interface Notification {
-  id: string;
-  title: string;
-  body: string;
-  type: string;
-  priority: string;
-  read: boolean;
-  action_url?: string;
-  created_at: string;
-}
-
 const POLL_INTERVAL_MS = 60_000; // check every 60 seconds
 
 const Sidebar = () => {
@@ -52,7 +42,7 @@ const Sidebar = () => {
     try {
       const res = await api.listNotifications(false, 1);
       if (res.data) {
-        const items: Notification[] = res.data.notifications || res.data.data || res.data || [];
+        const items: Notification[] = Array.isArray(res.data) ? res.data : [];
         setNotifications(items.slice(0, 8));
         setUnreadCount(items.filter((n: Notification) => !n.read).length);
       }
@@ -99,7 +89,7 @@ const Sidebar = () => {
     p === 'urgent' ? 'bg-red-500' : p === 'high' ? 'bg-amber-500' : 'bg-blue-500';
 
   const displayName =
-    (user as any)?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
+    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name) || user?.email?.split('@')[0] || 'User';
   const initials = displayName
     .split(' ')
     .map((n: string) => n[0])

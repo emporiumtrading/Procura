@@ -102,7 +102,7 @@ const SubmissionWorkspace: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isCheckingCompliance, setIsCheckingCompliance] = useState(false);
-  const [complianceResult, setComplianceResult] = useState<any>(null);
+  const [complianceResult, setComplianceResult] = useState<import('../lib/contracts').Qualification | null>(null);
   const [approvingStep, setApprovingStep] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -284,7 +284,7 @@ const SubmissionWorkspace: React.FC = () => {
       if (response.error) {
         setError(response.error);
       } else {
-        setComplianceResult(response.data);
+        setComplianceResult(response.data ?? null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Compliance check failed');

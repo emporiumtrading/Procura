@@ -1,3 +1,4 @@
+import type { User, AIConfig, DiscoveryConfig, Connector, ConnectorRun, AdminMetrics } from '../lib/contracts';
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -45,69 +46,6 @@ interface Metric {
   value: string | number;
   change?: number;
   trend?: 'up' | 'down' | 'neutral';
-}
-
-interface User {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-  status: 'active' | 'pending' | 'disabled';
-  lastLogin?: string;
-}
-
-interface DiscoverySource {
-  name: string;
-  enabled: boolean;
-  last_sync?: string;
-  status: 'healthy' | 'error' | 'disabled';
-}
-
-interface AIConfig {
-  provider: string;
-  model: string;
-  model_approved?: boolean;
-  providers_available?: Record<string, boolean>;
-  qualification_threshold?: number;
-  auto_qualify_above?: number;
-  auto_reject_below?: number;
-}
-
-interface DiscoveryConfig {
-  sources: DiscoverySource[];
-  naics_filters?: string[];
-  schedule?: string;
-}
-
-interface Connector {
-  id: string;
-  name: string;
-  label?: string;
-  portal_url?: string;
-  auth_type: string;
-  status: string;
-  rate_limit_per_min?: number;
-  schedule_cron?: string;
-  last_run_at?: string;
-  error_count?: number;
-  created_at?: string;
-}
-
-interface ConnectorRun {
-  id: string;
-  connector_id: string;
-  status: string;
-  started_at: string;
-  finished_at?: string;
-  records_found?: number;
-  error_message?: string;
-}
-
-interface AdminMetrics {
-  total_opportunities?: number;
-  active_submissions?: number;
-  ai_qualifications?: number;
-  system_uptime?: string;
 }
 
 const AdminDashboard: React.FC = () => {
@@ -233,7 +171,7 @@ const AdminDashboard: React.FC = () => {
           { label: 'System Uptime', value: data.system_uptime || 'N/A', trend: 'neutral' },
         ]);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load metrics');
       setMetrics([
         { label: 'Total Opportunities', value: 0, trend: 'neutral' },
@@ -257,7 +195,7 @@ const AdminDashboard: React.FC = () => {
       } else if (response.data) {
         setUsers(response.data);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load users');
       setUsers([]);
     } finally {
@@ -276,7 +214,7 @@ const AdminDashboard: React.FC = () => {
       } else if (response.data) {
         setDiscoveryConfig(response.data);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load discovery configuration');
       setDiscoveryConfig(null);
     } finally {
@@ -295,7 +233,7 @@ const AdminDashboard: React.FC = () => {
       } else if (response.data) {
         setAiConfig(response.data);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load AI configuration');
       setAiConfig(null);
     } finally {
@@ -329,7 +267,7 @@ const AdminDashboard: React.FC = () => {
         setInviteRole('viewer');
         await loadUsers();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to invite user');
     } finally {
       setInviteLoading(false);
@@ -351,7 +289,7 @@ const AdminDashboard: React.FC = () => {
         setRoleChangeValue('');
         await loadUsers();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to update user role');
     } finally {
       setActionLoading(false);
@@ -372,7 +310,7 @@ const AdminDashboard: React.FC = () => {
       } else {
         await loadUsers();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to delete user');
     } finally {
       setActionLoading(false);
@@ -399,7 +337,7 @@ const AdminDashboard: React.FC = () => {
       } else if (response.data) {
         setConnectors(response.data);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load connectors');
       setConnectors([]);
     } finally {
@@ -418,7 +356,7 @@ const AdminDashboard: React.FC = () => {
       } else {
         setTestResult({ id: connectorId, success: true, message: 'Connection test successful' });
       }
-    } catch (_err) {
+    } catch {
       setTestResult({ id: connectorId, success: false, message: 'Connection test failed' });
     } finally {
       setTestingConnectorId(null);
@@ -437,7 +375,7 @@ const AdminDashboard: React.FC = () => {
       } else if (response.data) {
         setConnectorRunHistory(response.data);
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to load run history');
     } finally {
       setRunHistoryLoading(false);
@@ -472,7 +410,7 @@ const AdminDashboard: React.FC = () => {
         resetCreateConnectorForm();
         await loadConnectors();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to create connector');
     } finally {
       setCreateConnectorLoading(false);
@@ -510,7 +448,7 @@ const AdminDashboard: React.FC = () => {
         setRotateCredentials([{ key: '', value: '' }]);
         await loadConnectors();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to rotate credentials');
     } finally {
       setRotateLoading(false);
@@ -535,7 +473,7 @@ const AdminDashboard: React.FC = () => {
       } else {
         await loadConnectors();
       }
-    } catch (_err) {
+    } catch {
       setError('Failed to revoke connector');
     }
   };
