@@ -1,0 +1,188 @@
+"""GitHub-hosted integration test. Local users, disposable bucket and synthetic portal only."""
+import concurrent.futures
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+import zipfile
+
+import httpx
+
+if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+    raise SystemExit("Use the isolated CI stack")
+work = Path(os.environ["RUNNER_TEMP"]) / "procura_ci"
+stack = json.loads((work / "stack.json").read_text())
+local = "http://127.0.0.1:54321"
+assert stack["API_URL"] == local
+api = "http://127.0.0.1:8001"
+anon = stack["ANON_KEY"]
+service = stack["SERVICE_ROLE_KEY"]
+os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
+                  ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  PROCURA_ALLOWED_ORIGINS="https://127.0.0.1:8443", DEBUG="false")
+from backend.security.audit import verify_audit_log
+
+
+def call(method, route, token=None, expected=(200, 201, 204), **options):
+    assert route.startswith("/")
+    hosted = route.startswith(("/rest/", "/auth/", "/storage/"))
+    headers = options.pop("headers", {})
+    if hosted:
+        headers["apikey"] = service if token == service else anon
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    response = httpx.request(method, (local if hosted else api) + route, headers=headers,
+                             timeout=20, follow_redirects=False, trust_env=False, **options)
+    if response.status_code not in expected:
+        # Avoid logging request bodies, session tokens or auth responses.
+        detail = ""
+        if route.startswith("/api/") and response.headers.get("content-type","").startswith("application/json"):
+            detail = str(response.json().get("detail", ""))[:160]
+        raise AssertionError((method, route.split("?")[0], response.status_code, detail))
+    return response
+
+
+def sql(statement):
+    return subprocess.check_output(["docker","exec","-i","supabase_db_procura_ci","psql","-XAtq",
+                                    "-v","ON_ERROR_STOP=1","-U","postgres","-d","postgres"],
+                                   input=statement, text=True).strip()
+
+
+def launch():
+    process = subprocess.Popen([sys.executable, "-m", "uvicorn", "backend.main:app", "--host",
+                                "127.0.0.1", "--port", "8001", "--no-access-log"],
+                               stdout=subprocess.DEVNULL)
+    for _ in range(60):
+        if process.poll() is not None:
+            raise RuntimeError("API startup failed")
+        try:
+            if httpx.get(api+"/health",timeout=3,trust_env=False).status_code == 200:
+                return process
+        except httpx.HTTPError:
+            pass
+        time.sleep(.5)
+    process.terminate()
+    raise RuntimeError("API readiness deadline")
+
+
+def stop(process):
+    process.terminate()
+    process.wait(timeout=15)
+
+
+def bootstrap():
+    users = {}
+    for label in ["viewer", "officer", "admin"]:
+        data = {"email": label+"@example.com", "password": secrets.token_urlsafe(24)+"Z7!"}
+        created = call("POST","/auth/v1/admin/users",service,json={**data,"email_confirm":True}).json()
+        session = call("POST","/auth/v1/token?grant_type=password",json=data).json()
+        users[label] = {**data,"id":created["id"],"token":session["access_token"]}
+    call("PATCH","/rest/v1/profiles?id=eq."+users["admin"]["id"],service,json={"role":"admin"})
+    return users
+
+
+def exercise(users):
+    viewer, officer, admin = [users[name]["token"] for name in ("viewer","officer","admin")]
+    uid = users["officer"]["id"]
+    call("PATCH","/api/admin/users/"+uid,admin,json={"role":"contract_officer"})
+    for who, role in [(viewer,"viewer"),(officer,"contract_officer"),(admin,"admin")]:
+        assert call("GET","/api/admin/users/me",who).json()["data"]["role"] == role
+    call("PATCH","/rest/v1/profiles?id=eq."+users["viewer"]["id"],viewer,
+         json={"role":"admin"},expected=(403,))
+    call("GET","/api/audit-logs",officer,expected=(403,))
+    call("GET","/api/submissions",expected=(401,))
+    call("GET","/api/submissions",viewer)
+    print("PASS local Auth sign-in, audited role assignment, self-service denial and route roles",flush=True)
+
+    notice = {"title":"Synthetic request","external_ref":"SYN-001","agency":"Fixture","source":"sam.gov",
+              "posted_date":"2026-12-01","due_date":"2030-02-01"}
+    oid = call("POST","/rest/v1/opportunities",service,headers={"Prefer":"return=representation"},
+               json=notice).json()[0]["id"]
+    create = {"opportunity_id":oid,"portal":"fixture","due_date":notice["due_date"]}
+    call("POST","/api/submissions",viewer,json=create,expected=(403,))
+    def draft(_):
+        return call("POST","/api/submissions",officer,json=create).json()["id"]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        sid, retry = pool.map(draft, range(2))
+    assert sid == retry
+    path = "/api/submissions/"+sid
+    def current():
+        return call("GET",path,officer).json()
+    assert len(current()["tasks"]) == 5
+    assert call("GET","/api/submissions",officer).json()["total"] == 1
+    call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
+         expected=(422,))
+    assert not current()["files"]
+    sample = b"Synthetic proposal exhibit"
+    record = call("POST",path+"/files",officer,files={"file":("sample.txt",sample,"text/plain")}).json()
+    assert record["scan_status"] == "clean"
+    assert record["content_sha256"] == hashlib.sha256(sample).hexdigest()
+    obj = "/storage/v1/object/"+record["storage_path"]
+    call("GET",obj,viewer,expected=(400,401,403,404))
+    assert call("GET",obj,service).content == sample
+    print("PASS concurrent draft retries, real clamd test definition, private Storage and metadata",flush=True)
+    version = current()["package_version"]
+    call("POST",path+f"/approve?step=legal&version={version}",officer)
+    call("PATCH",path+f"/sections?version={version}",officer,
+         json={"cover":{"status":"generated","content":"Synthetic revision"}})
+    call("POST",path+f"/approve?step=finance&version={version}",officer,expected=(409,))
+    version = current()["package_version"]
+    for step in ["legal","finance"]:
+        call("POST",path+f"/approve?step={step}&version={version}",officer)
+    assert call("POST",path+"/finalize?dry_run=true",officer).json()["status"] == "simulated"
+    assert not current()["handoffs"]
+    def prepare(_):
+        return call("POST",path+"/finalize",officer).json()["run_id"]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        run, retry = pool.map(prepare, range(2))
+    assert run == retry and len(current()["handoffs"]) == 1
+    package = call("GET",path+"/package",officer).content
+    handoff = current()["handoffs"][0]
+    assert hashlib.sha256(package).hexdigest() == handoff["package_sha256"]
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        assert archive.read("files/1-sample.txt") == sample
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["reference"] == notice["external_ref"] and manifest["portal"] == "fixture"
+    print("PASS revised package, stale review rejection, simulation and one prepared handoff",flush=True)
+    return path, package, handoff, obj, sample
+
+
+def main():
+    users = bootstrap()
+    process = launch()
+    try:
+        path, package, handoff, obj, sample = exercise(users)
+    finally:
+        stop(process)
+    officer, admin = users["officer"]["token"], users["admin"]["token"]
+    process = launch()
+    try:
+        assert call("GET",path+"/package",officer).content == package
+        receipt = {"reference":"FIXTURE-RECEIPT","handoff_id":handoff["id"],
+                   "package_sha256":handoff["package_sha256"]}
+        call("POST",path+"/receipt",officer,json=receipt)
+        call("POST",path+"/receipt?verify=true",officer,json=receipt,expected=(403,))
+        call("POST",path+"/receipt?verify=true",admin,json={**receipt,"reference":"WRONG"},expected=(409,))
+        call("POST",path+"/receipt?verify=true",admin,json=receipt)
+        call("POST",path+"/receipt?verify=true",admin,json=receipt,expected=(409,))
+        logs = call("GET","/api/audit-logs/export/json",admin).json()["logs"]
+        assert len(logs) == 1
+        event = logs[0]
+        assert verify_audit_log(event,event["confirmation_hash"])
+        assert not verify_audit_log(dict(event,receipt_id="changed"),event["confirmation_hash"])
+        assert call("GET","/api/audit-logs/"+event["id"]+"/verify",admin).json()["success"]
+        assert call("GET",path,officer).json()["status"] == "submitted"
+        print("PASS API restart, independent receipt and signed JSON export with alteration rejection")
+        call("POST","/auth/v1/logout",officer)
+        print("PASS local sign-out")
+    finally:
+        stop(process)
+
+
+if __name__ == "__main__":
+    main()

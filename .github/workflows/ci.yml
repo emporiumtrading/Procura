@@ -11,6 +11,29 @@ permissions:
   contents: read
 
 jobs:
+  synthetic-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Install scanner and API
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clamav-daemon
+          python -m pip install -q -r backend/requirements.txt
+      - name: Exercise local Supabase and scanner through the real API
+        run: bash scripts/ci_stack.sh
+
   browser-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -168,7 +191,7 @@ jobs:
     # Full identity tests require the isolated, approved staging environment.
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     environment: staging
-    needs: [backend-test, frontend-test, release-contracts, dependency-review, browser-smoke, docker-build]
+    needs: [backend-test, frontend-test, release-contracts, dependency-review, browser-smoke, docker-build, synthetic-stack]
     timeout-minutes: 20
 
     services:
