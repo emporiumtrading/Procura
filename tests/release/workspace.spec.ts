@@ -160,3 +160,45 @@ test('the browser blocks a package whose bytes differ from the handoff', async (
   await expect(page.getByText(/does not match the recorded SHA-256/)).toBeVisible();
   expect(downloads).toBe(0);
 });
+
+test('editing a provider key clears the prior result and removal needs confirmation', async ({
+  page,
+}) => {
+  const user = await workspaceAccount(page);
+  let tests = 0;
+  let removes = 0;
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/users/me')) {
+      return route.fulfill({ json: { data: { ...user, role: 'admin' } } });
+    }
+    if (path.endsWith('/settings/api-keys')) {
+      const key = { label: 'Fixture', category: 'ai', configured: true, source: 'database' };
+      return route.fulfill({ json: { keys: { GOOGLE_API_KEY: key } } });
+    }
+    if (path.endsWith('/GOOGLE_API_KEY/test')) {
+      tests++;
+      return route.fulfill({ json: { success: true, provider: 'google', model: 'fixture' } });
+    }
+    if (path.endsWith('/GOOGLE_API_KEY') && route.request().method() === 'DELETE') {
+      removes++;
+      return route.fulfill({ json: { success: false } });
+    }
+    return route.fulfill({ json: { llm_provider: 'google', llm_model: 'fixture' } });
+  });
+  await page.goto('/#/settings');
+  const check = page.getByRole('button', { name: 'Test', exact: true });
+  await check.click();
+  const success = page.getByText('Structured response verified for google / fixture');
+  await expect(success).toBeVisible();
+  const input = page.getByLabel('Fixture API key');
+  await input.fill('synthetic-input');
+  await expect(check).toBeDisabled();
+  await expect(success).toHaveCount(0);
+  await input.clear();
+  await page.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByText(/Key removal unconfirmed/)).toBeVisible();
+  await expect(page.getByText('Configured', { exact: true })).toBeVisible();
+  expect(tests).toBe(1);
+  expect(removes).toBe(1);
+});

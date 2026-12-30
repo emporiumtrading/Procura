@@ -26,7 +26,6 @@ interface APIKeyInfo {
   description: string;
   configured: boolean;
   source: string | null;
-  preview: string | null;
 }
 
 interface GeneralSettings {
@@ -71,6 +70,8 @@ const Settings: React.FC = () => {
 
   const loadAPIKeys = useCallback(async () => {
     setLoading(true);
+    setTestResults({});
+    setKeys({});
     setError(null);
     try {
       const response = await api.getAPIKeys();
@@ -128,12 +129,15 @@ const Settings: React.FC = () => {
     if (!value) return;
 
     setSavingKey(keyName);
+    setError(null);
     setSaveSuccess(null);
+    setTestResults({});
     try {
       const response = await api.updateAPIKey(keyName, value);
-      if (response.error) {
-        setError(response.error);
+      if (response.error || response.data?.success !== true || response.data?.key !== keyName) {
+        setError('Key update unconfirmed. Refresh before trying again.');
       } else {
+        setKeyVisibility((prev) => ({ ...prev, [keyName]: false }));
         setSaveSuccess(keyName);
         setKeyInputs((prev) => ({ ...prev, [keyName]: '' }));
         await loadAPIKeys();
@@ -151,8 +155,11 @@ const Settings: React.FC = () => {
     setTestResults((prev) => ({ ...prev, [keyName]: null }));
     try {
       const response = await api.testAPIKey(keyName);
-      if (response.data) {
-        setTestResults((prev) => ({ ...prev, [keyName]: response.data }));
+      if (response.data?.success === true) {
+        const { provider, model, message } = response.data;
+        const detail =
+          provider && model ? `Structured response verified for ${provider} / ${model}` : message;
+        setTestResults((prev) => ({ ...prev, [keyName]: { success: true, message: detail } }));
       } else {
         setTestResults((prev) => ({
           ...prev,
@@ -170,17 +177,29 @@ const Settings: React.FC = () => {
   };
 
   const handleDeleteKey = async (keyName: string) => {
+    setSavingKey(keyName);
+    setTestResults({});
+    setSaveSuccess(null);
+    setError(null);
     try {
-      await api.deleteAPIKey(keyName);
+      const response = await api.deleteAPIKey(keyName);
+      if (response.error || response.data?.success !== true || response.data?.key !== keyName) {
+        setError('Key removal unconfirmed. Refresh before trying again.');
+        return;
+      }
+      setKeyVisibility((prev) => ({ ...prev, [keyName]: false }));
       setKeyInputs((prev) => ({ ...prev, [keyName]: '' }));
       await loadAPIKeys();
     } catch {
       setError(`Failed to delete ${keyName}`);
+    } finally {
+      setSavingKey(null);
     }
   };
 
   const handleSaveGeneral = async () => {
     if (!general) return;
+    setTestResults({});
     setSavingGeneral(true);
     try {
       setError(null);
@@ -231,7 +250,7 @@ const Settings: React.FC = () => {
   const renderKeyRow = (keyName: string, info: APIKeyInfo) => {
     const inputValue = keyInputs[keyName] || '';
     const isVisible = keyVisibility[keyName] || false;
-    const testResult = testResults[keyName];
+    const testResult = generalDirty ? null : testResults[keyName];
     const isTesting = testingKey === keyName;
     const isSaving = savingKey === keyName;
     const justSaved = saveSuccess === keyName;
@@ -245,7 +264,9 @@ const Settings: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <h4 className="text-sm font-semibold text-gray-900">{info.label}</h4>
-              {info.configured ? (
+              {info.source === 'unavailable' ? (
+                <span className="text-xs font-medium text-red-700">Key unavailable</span>
+              ) : info.configured ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-green-50 text-green-700 border border-green-200">
                   <CheckCircle size={10} /> Configured
                 </span>
@@ -254,7 +275,7 @@ const Settings: React.FC = () => {
                   <AlertTriangle size={10} /> Not Set
                 </span>
               )}
-              {info.source && (
+              {info.source && info.source !== 'unavailable' && (
                 <span className="text-[10px] text-gray-400 font-medium uppercase">
                   {info.source}
                 </span>
@@ -266,7 +287,9 @@ const Settings: React.FC = () => {
             {info.configured && (
               <button
                 onClick={() => handleTestKey(keyName)}
-                disabled={isTesting}
+                disabled={Boolean(
+                  testingKey || savingKey || inputValue || savingGeneral || generalDirty
+                )}
                 className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
               >
                 {isTesting ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
@@ -276,6 +299,7 @@ const Settings: React.FC = () => {
             {info.configured && info.source === 'database' && (
               <button
                 onClick={() => handleDeleteKey(keyName)}
+                disabled={Boolean(testingKey || savingKey || inputValue)}
                 className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 text-red-600 hover:bg-red-50 transition-colors"
               >
                 Remove
@@ -283,16 +307,6 @@ const Settings: React.FC = () => {
             )}
           </div>
         </div>
-
-        {/* Current masked value */}
-        {info.configured && info.preview && (
-          <div className="flex items-center gap-2 mb-3">
-            <span className="text-xs text-gray-400">Current:</span>
-            <code className="text-xs font-mono bg-gray-50 px-2 py-1 rounded text-gray-600">
-              {info.preview}
-            </code>
-          </div>
-        )}
 
         {/* Test result */}
         {testResult && (
@@ -315,7 +329,13 @@ const Settings: React.FC = () => {
             <input
               type={isVisible ? 'text' : 'password'}
               value={inputValue}
-              onChange={(e) => setKeyInputs((prev) => ({ ...prev, [keyName]: e.target.value }))}
+              aria-label={`${info.label} API key`}
+              disabled={Boolean(testingKey || savingKey)}
+              onChange={(e) => {
+                setSaveSuccess(null);
+                setTestResults((prev) => ({ ...prev, [keyName]: null }));
+                setKeyInputs((prev) => ({ ...prev, [keyName]: e.target.value }));
+              }}
               placeholder={info.configured ? 'Enter new key to update...' : 'Enter API key...'}
               className="w-full pl-9 pr-10 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-none font-mono placeholder:font-sans transition-all"
             />
@@ -328,7 +348,7 @@ const Settings: React.FC = () => {
           </div>
           <button
             onClick={() => handleSaveKey(keyName)}
-            disabled={!inputValue.trim() || isSaving}
+            disabled={!inputValue.trim() || Boolean(savingKey || testingKey)}
             className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
               justSaved ? 'bg-green-600 text-white' : 'bg-gray-900 text-white hover:bg-gray-800'
             }`}
@@ -373,7 +393,7 @@ const Settings: React.FC = () => {
           </div>
         </div>
         <button
-          disabled={savingGeneral}
+          disabled={Boolean(savingGeneral || testingKey || savingKey)}
           onClick={() => {
             loadAPIKeys();
             loadGeneral();
@@ -448,8 +468,9 @@ const Settings: React.FC = () => {
                   <div>
                     <p className="text-sm font-medium text-blue-900">Secure Key Storage</p>
                     <p className="text-xs text-blue-700 mt-0.5">
-                      API keys are encrypted with AES-128 (Fernet) before storage. Keys stored here
-                      override environment variables.
+                      Stored keys are encrypted and take priority. Removing a stored key restores
+                      any environment key. Each test uses the saved configuration and contacts the
+                      provider.
                     </p>
                   </div>
                 </div>
