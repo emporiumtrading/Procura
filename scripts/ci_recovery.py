@@ -72,8 +72,21 @@ def recover(sql, backup, users, event, ledger):
           $$ select nullif(current_setting('test.uid',true),'')::uuid $$;
         create function auth.role() returns text language sql as $$ select current_user::text $$;
         insert into auth.users values """ + ",".join(f"('{uid}')" for uid in ids.values()) + ";")
+    # The application role cannot redefine the hosted platform owner's defaults for
+    # future objects. Exclude only those TOC entries, retaining all existing grants,
+    # policies, constraints, application defaults and the single-transaction restore.
+    listing = subprocess.check_output(CONTAINER + ["pg_restore", "--list"], input=archive)
+    selected = [line for line in listing.splitlines()
+                if not (b" DEFAULT ACL " in line and line.endswith(b" supabase_admin"))]
+    subprocess.run(CONTAINER + ["sh", "-ec", "umask 077; cat > /tmp/procura-recovery.list"],
+                   input=b"\n".join(selected) + b"\n", check=True)
     subprocess.run(CONTAINER + ["pg_restore", "-U", "postgres", "-d", DB,
-        "--no-owner", "--single-transaction", "--exit-on-error"], input=archive, check=True)
+        "--use-list=/tmp/procura-recovery.list", "--no-owner", "--single-transaction",
+        "--exit-on-error"], input=archive, check=True)
+    assert restored("""select has_table_privilege('authenticated','public.filing_handoffs','SELECT')
+                       and not has_table_privilege('authenticated','public.filing_handoffs','UPDATE')
+                       and exists(select from pg_policies where schemaname='public'
+                           and tablename='filing_handoffs' and policyname='handoff_read')""") == "t"
     for role, visible in (("viewer", "0"), ("officer", "1"), ("admin", "1")):
         access = f"set test.uid='{ids[role]}'; set role authenticated;"
         assert restored(access + "select count(*) from filing_handoffs") == visible
