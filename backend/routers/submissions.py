@@ -849,7 +849,7 @@ async def generate_proposal_section(
     try:
         content = await generate_section(req.section, opp.data, profile, provider=req.provider)
     except Exception as e:
-        logger.error("Section generation failed", section=req.section, error=str(e))
+        logger.error("Section generation failed", section=req.section, kind=type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI generation unavailable. Previous proposal preserved.",
@@ -904,18 +904,25 @@ async def generate_full_proposal(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found")
 
     profile = get_company_profile()
-    target_sections = req.sections or SECTION_NAMES
+    target_sections = SECTION_NAMES if req.sections is None else req.sections
+    if (not target_sections or len(target_sections) != len(set(target_sections))
+            or any(key not in SECTION_NAMES for key in target_sections)):
+        raise HTTPException(422, "Select valid, distinct proposal sections")
 
     try:
         results = await _gen_full(opp.data, profile, sections=target_sections, provider=req.provider)
     except Exception as e:
-        logger.error("Full proposal generation failed", submission_id=submission_id, error=str(e))
+        logger.error("Full proposal generation failed", submission_id=submission_id, kind=type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI generation unavailable. Previous proposal preserved.",
         )
 
-    if not results or any(results.get(k, {}).get("status") != "generated" for k in target_sections):
+    if not results or set(results) != set(target_sections) or any(
+        not isinstance(value, dict) or value.get("status") != "generated"
+        or not isinstance(value.get("content"), str) or not value["content"].strip()
+        for value in results.values()
+    ):
         raise HTTPException(503, "Incomplete proposal. Previous proposal preserved.")
     sections = {**(submission.data.get("proposal_sections") or {}), **results}
     save_sections(submission_id, submission.data["package_version"], sections, supabase, user)

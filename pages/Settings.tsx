@@ -90,11 +90,13 @@ const Settings: React.FC = () => {
     setGeneralLoading(true);
     try {
       const response = await api.getGeneralSettings();
-      if (response.data) {
+      if (response.error || !response.data?.llm_provider) {
+        setError('Unable to load model settings.');
+      } else {
         setGeneral(response.data);
       }
     } catch {
-      // ignore
+      setError('Unable to load model settings.');
     } finally {
       setGeneralLoading(false);
     }
@@ -180,12 +182,18 @@ const Settings: React.FC = () => {
     if (!general) return;
     setSavingGeneral(true);
     try {
-      await api.updateGeneralSettings({
+      setError(null);
+      const response = await api.updateGeneralSettings({
         llm_provider: general.llm_provider,
         llm_model: general.llm_model,
         llm_temperature: general.llm_temperature,
         llm_max_tokens: general.llm_max_tokens,
       });
+      if (response.error || response.data?.success !== true) {
+        setError('Settings save unconfirmed. Check the selected model and reload before retrying.');
+        return;
+      }
+      setGeneral({ ...general, ...response.data.updated });
       setGeneralDirty(false);
     } catch {
       setError('Failed to save general settings');
@@ -524,7 +532,7 @@ const Settings: React.FC = () => {
                       <select
                         value={general.llm_provider}
                         onChange={(e) => {
-                          setGeneral({ ...general, llm_provider: e.target.value });
+                          setGeneral({ ...general, llm_provider: e.target.value, llm_model: '' });
                           setGeneralDirty(true);
                         }}
                         className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-none bg-white"

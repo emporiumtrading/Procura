@@ -91,7 +91,9 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
                     .execute()
 
                 if existing.data:
-                    supabase.table("opportunities").update(opp).eq("id", existing.data[0]["id"]).execute()
+                    saved = supabase.table("opportunities").update(opp).eq("id", existing.data[0]["id"]).execute()
+                    if not saved.data:
+                        raise ValueError("Missing opportunity update")
                     updated_count += 1
                     # Re-qualify if this is a known opp without scores
                     if existing.data[0].get("fit_score") is None:
@@ -114,6 +116,7 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
 
         if created_ids:
             rows = supabase.table("opportunities").select("*").in_("id", created_ids).execute()
+            problems += len(set(created_ids) - {row["id"] for row in rows.data or []})
             for opp_row in rows.data or []:
                 try:
                     if not is_prefilter_pass(opp_row, profile):
@@ -121,12 +124,14 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
 
                     analysis = await ai_qualify(opp_row, force_refresh=False)
                     fit = analysis.get("fit_score", 0)
-                    supabase.table("opportunities").update({
+                    saved = supabase.table("opportunities").update({
                         "fit_score": analysis.get("fit_score"),
                         "effort_score": analysis.get("effort_score"),
                         "urgency_score": analysis.get("urgency_score"),
                         "ai_summary": analysis.get("summary"),
                     }).eq("id", opp_row["id"]).execute()
+                    if not saved.data:
+                        raise ValueError("Missing score update")
                     qualified += 1
 
                     if fit >= _NOTIFY_FIT_THRESHOLD:
@@ -148,7 +153,7 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
 
         # ── Update run record ────────────────────────────────────────────────
         end_time = datetime.now(timezone.utc)
-        supabase.table("discovery_runs").update({
+        completed = supabase.table("discovery_runs").update({
             "status": "failed" if problems else "success",
             "end_time": end_time.isoformat(),
             "duration_ms": int((end_time - start_time).total_seconds() * 1000),
@@ -159,16 +164,21 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
             "error_message": "Partial discovery" if problems else None,
         }).eq("id", run_id).execute()
 
+        if not completed.data:
+            raise RuntimeError("Missing discovery completion")
         if problems:
             logger.warning("Partial discovery", connector=connector_name, count=problems)
             return {"success": False, "status": "partial", "errors": problems}
 
         if connector_record.data:
-            supabase.table("connectors").update({
+            refreshed = supabase.table("connectors").update({
                 "last_run_at": end_time.isoformat(),
                 "last_success_at": end_time.isoformat(),
                 "error_count": 0,
             }).eq("id", connector_record.data[0]["id"]).execute()
+
+            if not refreshed.data:
+                raise RuntimeError("Missing connector freshness update")
 
         logger.info(
             "Scheduled discovery completed",

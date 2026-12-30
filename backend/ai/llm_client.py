@@ -11,38 +11,39 @@ import structlog
 
 from ..config import settings
 from ..api_keys import get_api_key
+from ..model_registry import resolve_model
 
 logger = structlog.get_logger()
 
 
-def _resolve_general_setting(key: str, fallback: Any) -> Any:
-    """Try to read a general setting from the DB, fall back to config."""
-    try:
-        from ..database import get_supabase_client
-        client = get_supabase_client()
-        row = client.table("system_settings").select("value").eq("key", key).execute()
-        if row.data:
-            return row.data[0]["value"]
-    except Exception:
-        pass
-    return fallback
-
-
-from ..model_registry import resolve_model as _resolve_model_for_provider
+def model_settings():
+    """Take one settings snapshot. A failed read must not switch providers."""
+    from ..database import get_supabase_client
+    keys = ["llm_provider", "llm_model", "llm_temperature", "llm_max_tokens"]
+    rows = get_supabase_client().table("system_settings").select("key,value").in_("key", keys).execute()
+    overrides = {row["key"]: row["value"] for row in rows.data}
+    provider = overrides.get("llm_provider", settings.PROCURA_LLM_PROVIDER)
+    if isinstance(provider, dict):
+        # The original bootstrap stores a legacy routing object instead of a provider name.
+        provider = settings.PROCURA_LLM_PROVIDER
+    return {
+        "llm_provider": provider,
+        "llm_model": overrides.get("llm_model", settings.LLM_MODEL),
+        "llm_temperature": float(overrides.get("llm_temperature", settings.LLM_TEMPERATURE)),
+        "llm_max_tokens": int(overrides.get("llm_max_tokens", settings.LLM_MAX_TOKENS)),
+    }
 
 
 class LLMClient:
-    """Multi-provider LLM client with automatic fallback"""
+    """Use one provider and model for an entire generation operation."""
 
     def __init__(self, provider: Optional[str] = None):
-        resolved_provider = _resolve_general_setting("llm_provider", settings.PROCURA_LLM_PROVIDER)
-        self.provider = provider or (resolved_provider if isinstance(resolved_provider, str) else settings.PROCURA_LLM_PROVIDER)
-        raw_model = _resolve_general_setting("llm_model", settings.LLM_MODEL)
-        self.model = _resolve_model_for_provider(self.provider, raw_model)
-        self.temperature = float(_resolve_general_setting("llm_temperature", settings.LLM_TEMPERATURE))
-        self.max_tokens = int(_resolve_general_setting("llm_max_tokens", settings.LLM_MAX_TOKENS))
+        config = model_settings()
+        self.provider = provider or config["llm_provider"]
+        self.model = resolve_model(self.provider, config["llm_model"])
+        self.temperature = config["llm_temperature"]
+        self.max_tokens = config["llm_max_tokens"]
         self._client = None
-        self._google_sdk: Optional[str] = None
         logger.info("Model selected", provider=self.provider, model=self.model)
         self._init_client()
 
@@ -77,19 +78,12 @@ class LLMClient:
                     logger.warning("Google/Gemini API key not configured")
                     return
 
-                try:
-                    from google import genai
-                    self._client = genai.Client(api_key=api_key)
-                    self._google_sdk = "google-genai"
-                    logger.info("Gemini client initialized", model=self.model, sdk=self._google_sdk)
-                except ImportError:
-                    import google.generativeai as genai  # type: ignore
-                    genai.configure(api_key=api_key)
-                    self._client = genai.GenerativeModel(self.model)
-                    self._google_sdk = "google-generativeai"
-                    logger.info("Gemini client initialized", model=self.model, sdk=self._google_sdk)
+                from google import genai
+                from google.genai import types
+                self._client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=20000))
+                logger.info("Gemini client initialized", model=self.model)
             except Exception as e:
-                logger.warning("Gemini initialization failed", error=str(e))
+                logger.warning("Gemini initialization failed", kind=type(e).__name__)
 
     def _get_prompt_hash(self, prompt: str) -> str:
         """Generate hash for caching"""
@@ -106,6 +100,8 @@ class LLMClient:
                     max_tokens=max_tokens,
                     messages=[{"role": "user", "content": prompt}]
                 )
+                if response.stop_reason != "end_turn":
+                    raise ValueError("Incomplete generation")
                 return response.content[0].text
 
             elif self.provider == "openai" and self._client:
@@ -114,34 +110,23 @@ class LLMClient:
                     max_tokens=max_tokens,
                     messages=[{"role": "user", "content": prompt}]
                 )
+                if response.choices[0].finish_reason != "stop":
+                    raise ValueError("Incomplete generation")
                 return response.choices[0].message.content
 
             elif self.provider == "google" and self._client:
-                if self._google_sdk == "google-genai":
-                    from google.genai import types
-
-                    response = self._client.models.generate_content(
-                        model=self.model,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            maxOutputTokens=max_tokens,
-                            temperature=self.temperature,
-                        ),
-                    )
-                    return response.text or ""
-
-                if self._google_sdk == "google-generativeai":
-                    response = self._client.generate_content(
-                        prompt,
-                        generation_config={
-                            "max_output_tokens": max_tokens,
-                            "temperature": self.temperature,
-                        },
-                    )
-                    return getattr(response, "text", None) or ""
-
-                raise ValueError("Google client not initialized")
-
+                from google.genai import types
+                response = self._client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        maxOutputTokens=max_tokens,
+                        temperature=self.temperature,
+                    ),
+                )
+                if not response.candidates or response.candidates[0].finish_reason != types.FinishReason.STOP:
+                    raise ValueError("Incomplete generation")
+                return response.text or ""
             else:
                 raise ValueError(f"LLM provider '{self.provider}' not configured")
 
@@ -168,7 +153,7 @@ class LLMClient:
 
             return json.loads(response.strip())
         except json.JSONDecodeError as e:
-            logger.error("Failed to parse LLM JSON response", error=str(e))
+            logger.error("Failed to parse LLM JSON response", kind=type(e).__name__)
             raise ValueError("LLM did not return valid JSON")
 
 

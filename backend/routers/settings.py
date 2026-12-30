@@ -5,7 +5,7 @@ API key management and system configuration
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import structlog
 
 from ..dependencies import require_role
@@ -40,8 +40,8 @@ class APIKeyBulkUpdate(BaseModel):
 class GeneralSettingsUpdate(BaseModel):
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
-    llm_temperature: Optional[float] = None
-    llm_max_tokens: Optional[int] = None
+    llm_temperature: Optional[float] = Field(None, ge=0, le=1)
+    llm_max_tokens: Optional[int] = Field(None, ge=256, le=8192)
 
 
 # ============================================
@@ -152,7 +152,7 @@ async def test_api_key(
                     params={"limit": 1},
                 )
                 return {
-                    "success": resp.status_code in (200, 401, 403),
+                    "success": resp.status_code == 200,
                     "status_code": resp.status_code,
                     "message": "Reachable" if resp.status_code == 200 else f"HTTP {resp.status_code}",
                 }
@@ -198,36 +198,16 @@ async def test_api_key(
 async def get_general_settings(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Get general platform settings."""
-    from ..database import get_supabase_client
-
-    client = get_supabase_client()
-
-    # Load relevant settings from DB
-    db_settings = {}
+    from ..ai.llm_client import model_settings
     try:
-        rows = client.table("system_settings").select("key, value").in_("key", [
-            "llm_provider", "llm_model", "llm_temperature", "llm_max_tokens",
-        ]).execute()
-        db_settings = {r["key"]: r["value"] for r in (rows.data or [])}
+        config = model_settings()
     except Exception:
-        pass
-
-    provider = db_settings.get("llm_provider", settings.PROCURA_LLM_PROVIDER)
-    if not isinstance(provider, str):
-        provider = settings.PROCURA_LLM_PROVIDER
+        raise HTTPException(503, "Model settings unavailable") from None
     try:
-        effective = resolve_model(provider, db_settings.get("llm_model", settings.LLM_MODEL))
+        config["llm_model"] = resolve_model(config["llm_provider"], config["llm_model"])
     except ValueError:
-        effective = "unavailable"
-    return {
-        "llm_provider": provider,
-        "llm_model": effective,
-        "llm_temperature": float(db_settings.get("llm_temperature", settings.LLM_TEMPERATURE)),
-        "llm_max_tokens": int(db_settings.get("llm_max_tokens", settings.LLM_MAX_TOKENS)),
-        "environment": settings.ENVIRONMENT,
-        "debug": settings.DEBUG,
-    }
+        config["llm_model"] = "unavailable"
+    return {**config, "environment": settings.ENVIRONMENT, "debug": settings.DEBUG}
 
 
 @router.put("/general")
@@ -238,38 +218,32 @@ async def update_general_settings(
     """Update general platform settings."""
     from ..database import get_supabase_client
 
-    client = get_supabase_client()
-    updated = {}
-    if body.llm_provider or body.llm_model:
-        provider = body.llm_provider or (await get_general_settings(user))["llm_provider"]
+    if body.llm_provider is not None or body.llm_model is not None:
+        provider = body.llm_provider
+        if provider is None:
+            provider = (await get_general_settings(user))["llm_provider"]
         if provider not in DEFAULTS:
             raise HTTPException(422, "Unsupported provider")
         try:
             body.llm_model = resolve_model(provider, body.llm_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        body.llm_provider = provider
 
-    fields = {
-        "llm_provider": body.llm_provider,
-        "llm_model": body.llm_model,
-        "llm_temperature": str(body.llm_temperature) if body.llm_temperature is not None else None,
-        "llm_max_tokens": str(body.llm_max_tokens) if body.llm_max_tokens is not None else None,
-    }
-
-    for key, value in fields.items():
-        if value is not None:
-            try:
-                client.table("system_settings").upsert({
-                    "key": key,
-                    "value": value,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "updated_by": user.get("id"),
-                }).execute()
-                updated[key] = value
-            except Exception as e:
-                raise HTTPException(503, "Setting could not be saved. Reload settings.") from None
-
-    logger.info("General settings updated", keys=list(updated.keys()), by=user.get("email"))
+    updated = body.model_dump(exclude_none=True)
+    if not updated:
+        raise HTTPException(422, "No settings supplied")
+    timestamp = datetime.now(timezone.utc).isoformat()
+    rows = [{"key": key, "value": value, "updated_at": timestamp, "updated_by": user["id"]}
+            for key, value in updated.items()]
+    try:
+        # One PostgREST statement keeps provider, model and sampling parameters together.
+        result = get_supabase_client().table("system_settings").upsert(rows, on_conflict="key").execute()
+        if {row["key"]: row["value"] for row in result.data} != updated:
+            raise ValueError("Incomplete response")
+    except Exception:
+        raise HTTPException(503, "Settings save unconfirmed. Reload before retrying.") from None
+    logger.info("General settings updated", keys=list(updated.keys()), by=user["id"])
     return {"success": True, "updated": updated}
 
 

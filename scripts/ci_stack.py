@@ -134,10 +134,22 @@ def exercise(users):
     call("DELETE",obj,viewer,expected=(200,400,401,403,404))
     assert call("GET",obj,service).content == sample
     print("PASS concurrent draft retries, real clamd test definition, private Storage and metadata",flush=True)
+    import asyncio
+    from scripts.ci_model import rehearse
+    from backend.model_registry import DEFAULTS
+    config = {"llm_provider":"google","llm_model":DEFAULTS["google"],
+              "llm_temperature":0.2,"llm_max_tokens":2048}
+    call("PUT","/api/settings/general",officer,json=config,expected=(403,))
+    assert call("PUT","/api/settings/general",admin,json=config).json()["updated"] == config
+    call("PUT","/api/settings/general",admin,json=dict(config,llm_model="invalid-model"),expected=(422,))
+    effective = call("GET","/api/settings/general",admin).json()
+    assert all(effective[k] == v for k,v in config.items())
+    asyncio.run(rehearse(oid, sid, users["officer"]))
     version = current()["package_version"]
     call("POST",path+f"/approve?step=legal&version={version}",officer)
-    call("PATCH",path+f"/sections?version={version}",officer,
-         json={"cover":{"status":"generated","content":"Synthetic revision"}})
+    sections = current()["proposal_sections"]
+    sections["cover_letter"]["content"] = "Synthetic revision"
+    call("PATCH",path+f"/sections?version={version}",officer,json=sections)
     call("POST",path+f"/approve?step=finance&version={version}",officer,expected=(409,))
     version = current()["package_version"]
     for step in ["legal","finance"]:
@@ -156,6 +168,7 @@ def exercise(users):
     assert hashlib.sha256(package).hexdigest() == handoff["package_sha256"]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
         assert archive.read("files/1-sample.txt") == sample
+        assert json.loads(archive.read("proposal.json")) == sections and len(sections) == 5
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["reference"] == notice["external_ref"] and manifest["portal"] == "fixture"
     print("PASS revised package, stale review rejection, simulation and one prepared handoff",flush=True)
