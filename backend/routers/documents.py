@@ -3,7 +3,7 @@ Document Library Router
 Reusable document storage for cross-submission use.
 Supports versioning, tagging, and AI-extracted metadata.
 """
-import uuid
+from ..security.uploads import store_private
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
@@ -17,7 +17,7 @@ logger = structlog.get_logger()
 
 router = APIRouter()
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads" / "library"
+
 
 VALID_CATEGORIES = [
     "capability_statement", "past_performance", "pricing_template",
@@ -149,22 +149,7 @@ async def upload_document(
             file_name = "untitled"
         file_type = file.content_type or "application/octet-stream"
 
-        unique_id = uuid.uuid4().hex
-        storage_key = f"library/{unique_id}_{file_name}"
-
-        # Try Supabase Storage, fallback to local
-        try:
-            supabase.storage.from_("document-library").upload(
-                path=storage_key,
-                file=file_content,
-                file_options={"content-type": file_type},
-            )
-            storage_path = f"document-library/{storage_key}"
-        except Exception:
-            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            local_path = UPLOAD_DIR / f"{unique_id}_{file_name}"
-            local_path.write_bytes(file_content)
-            storage_path = str(local_path)
+        stored = store_private("document-library", user["id"], file_content, file_type)
 
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
 
@@ -176,7 +161,7 @@ async def upload_document(
             "file_name": file_name,
             "file_size": file_size,
             "file_type": file_type,
-            "storage_path": storage_path,
+            **stored,
             "version": 1,
             "is_latest": True,
             "uploaded_by": user["id"],
@@ -232,21 +217,7 @@ async def upload_new_version(
         file_name = Path(raw_name).name.lstrip(".") or "untitled"
         file_type = file.content_type or existing.data["file_type"]
 
-        unique_id = uuid.uuid4().hex
-        storage_key = f"library/{unique_id}_{file_name}"
-
-        try:
-            supabase.storage.from_("document-library").upload(
-                path=storage_key,
-                file=file_content,
-                file_options={"content-type": file_type},
-            )
-            storage_path = f"document-library/{storage_key}"
-        except Exception:
-            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            local_path = UPLOAD_DIR / f"{unique_id}_{file_name}"
-            local_path.write_bytes(file_content)
-            storage_path = str(local_path)
+        stored = store_private("document-library", user["id"], file_content, file_type)
 
         # Mark old version as not latest
         supabase.table("document_library").update({"is_latest": False}).eq("id", document_id).execute()
@@ -263,7 +234,7 @@ async def upload_new_version(
             "file_name": file_name,
             "file_size": len(file_content),
             "file_type": file_type,
-            "storage_path": storage_path,
+            **stored,
             "version": new_version,
             "parent_id": parent_id,
             "is_latest": True,

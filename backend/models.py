@@ -144,8 +144,7 @@ class SubmissionCreate(BaseModel):
 
 
 class SubmissionUpdate(BaseModel):
-    status: Optional[SubmissionStatus] = None
-    approval_status: Optional[ApprovalStatus] = None
+    model_config = {"extra": "forbid"}
     notes: Optional[str] = None
 
 
@@ -169,6 +168,9 @@ class SubmissionTaskResponse(BaseModel):
 
 
 class SubmissionResponse(BaseModel):
+    package_version: int = 1
+    handoffs: Optional[List[dict]] = None
+    proposal_sections: Optional[dict] = None
     id: str
     opportunity_id: str
     owner_id: str

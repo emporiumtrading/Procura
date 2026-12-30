@@ -37,6 +37,7 @@ class ProcuraAPI {
     retries = 2,
     timeoutMs = 30_000
   ): Promise<APIResponse<T>> {
+    if (method !== 'GET') retries = 0;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const headers: Record<string, string> = {
@@ -93,6 +94,13 @@ class ProcuraAPI {
         }
 
         const parsed = data as Record<string, unknown> | null;
+        if (parsed?.success === false || parsed?.status === 'failed') {
+          return {
+            error: String(parsed.error || parsed.message || 'Operation failed'),
+            status: response.status,
+            data: data as T,
+          };
+        }
         const out: APIResponse<T> = {
           data: (parsed?.data ?? data) as T,
           status: response.status,
@@ -481,22 +489,55 @@ class ProcuraAPI {
     return this.request<any>('GET', '/settings/automation/status');
   }
 
-  async approveSubmission(id: string, step: string, notes?: string) {
+  async approveSubmission(id: string, step: string, version: number, notes?: string) {
     const query = new URLSearchParams();
     query.set('step', step);
+    query.set('version', String(version));
     if (notes) query.set('notes', notes);
     return this.request<any>('POST', `/submissions/${id}/approve?${query.toString()}`);
   }
 
-  async rejectSubmission(id: string, reason: string) {
+  async rejectSubmission(id: string, reason: string, version: number) {
     return this.request<any>(
       'POST',
-      `/submissions/${id}/reject?reason=${encodeURIComponent(reason)}`
+      `/submissions/${id}/reject?version=${version}&reason=${encodeURIComponent(reason)}`
     );
   }
 
   async finalizeSubmission(id: string, dry_run: boolean = false) {
     return this.request<any>('POST', `/submissions/${id}/finalize?dry_run=${dry_run}`);
+  }
+
+  async recordReceipt(
+    id: string,
+    handoff: { id: string; package_sha256: string; state: string },
+    reference: string
+  ) {
+    const query = String(handoff.state === 'needs_review');
+    return this.request('POST', '/submissions/' + id + '/receipt?verify=' + query, {
+      reference,
+      handoff_id: handoff.id,
+      package_sha256: handoff.package_sha256,
+    });
+  }
+
+  async exportPackage(id: string) {
+    const response = await fetch(API_BASE + '/submissions/' + id + '/package', {
+      headers: { Authorization: 'Bearer ' + this.token },
+      cache: 'no-store',
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/zip')) {
+      throw new Error('Download blocked. Check the package state and preparer account.');
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = 'proposal-' + id + '.zip';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  async saveSections(id: string, version: number, sections: Record<string, unknown>) {
+    return this.request('PATCH', '/submissions/' + id + '/sections?version=' + version, sections);
   }
 
   async updateSubmissionTask(submissionId: string, taskId: string, completed: boolean) {

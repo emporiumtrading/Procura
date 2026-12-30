@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # ===========================================
     # Redis / Celery Configuration
     # ===========================================
+    CLAMD_HOST: Optional[str] = None
+    CLAMD_PORT: int = 3310
+    SCHEDULED_DISCOVERY: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: Optional[str] = None  # Falls back to REDIS_URL
     CELERY_RESULT_BACKEND: Optional[str] = None  # Falls back to REDIS_URL
@@ -110,6 +113,8 @@ class Settings(BaseSettings):
         if self.ENVIRONMENT != "production":
             return self
         missing = []
+        if not (self.SUPABASE_ANON_KEY or "").strip():
+            missing.append("SUPABASE_ANON_KEY")
         if not (self.SUPABASE_SERVICE_ROLE_KEY or "").strip():
             missing.append("SUPABASE_SERVICE_ROLE_KEY")
         if not (self.VAULT_ENCRYPTION_KEY or "").strip():

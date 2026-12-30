@@ -182,16 +182,7 @@ async def _auto_create_submission(opportunity: dict, user_id: Optional[str]) -> 
 
         submission_id = sub.data[0]["id"]
 
-        # Create default tasks
-        default_tasks = [
-            {"submission_id": submission_id, "title": "Complete Checklist", "subtitle": "Review and complete all required fields"},
-            {"submission_id": submission_id, "title": "Upload Documents", "subtitle": "Attach all required documents"},
-            {"submission_id": submission_id, "title": "Legal Review", "subtitle": "Obtain legal department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Finance Review", "subtitle": "Obtain finance department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Final Review", "subtitle": "Complete final review before submission", "locked": True},
-        ]
-        db.table("submission_tasks").insert(default_tasks).execute()
-
+        # Workspace initialization is part of the submission insert.
         return submission_id
 
     except Exception as e:

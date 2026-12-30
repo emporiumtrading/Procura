@@ -623,46 +623,10 @@ const Settings: React.FC = () => {
                   </div>
 
                   {automationStatus ? (
-                    <div className="grid grid-cols-2 gap-3">
-                      {[
-                        { key: 'browser_use_installed', label: 'browser-use library' },
-                        { key: 'playwright_installed', label: 'Playwright' },
-                        { key: 'chromium_available', label: 'Chromium browser' },
-                        { key: 'llm_configured', label: 'LLM API key' },
-                      ].map(({ key, label }) => (
-                        <div
-                          key={key}
-                          className={`flex items-center gap-2 p-3 rounded-lg text-sm ${
-                            automationStatus[key]
-                              ? 'bg-green-50 text-green-700 border border-green-200'
-                              : 'bg-red-50 text-red-700 border border-red-200'
-                          }`}
-                        >
-                          {automationStatus[key] ? (
-                            <CheckCircle size={14} />
-                          ) : (
-                            <XCircle size={14} />
-                          )}
-                          <span className="font-medium">{label}</span>
-                        </div>
-                      ))}
-                      <div
-                        className={`col-span-2 flex items-center gap-2 p-3 rounded-lg text-sm font-semibold ${
-                          automationStatus.ready
-                            ? 'bg-green-100 text-green-800 border border-green-300'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        {automationStatus.ready ? (
-                          <CheckCircle size={16} />
-                        ) : (
-                          <AlertTriangle size={16} />
-                        )}
-                        {automationStatus.ready
-                          ? 'Automation Ready'
-                          : 'Automation Not Ready — configure missing items above'}
-                      </div>
-                    </div>
+                    <p className="text-sm text-gray-700">
+                      Automated filing is disabled. Prepare approved packages in the workspace and
+                      have a separate administrator verify portal receipts.
+                    </p>
                   ) : automationLoading ? (
                     <div className="flex items-center justify-center py-6 text-gray-400">
                       <Loader2 size={20} className="animate-spin mr-2" /> Checking prerequisites...

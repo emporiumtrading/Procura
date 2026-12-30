@@ -767,7 +767,10 @@ async def update_user(
         if not safe_updates:
             raise HTTPException(status_code=400, detail="No valid fields to update")
 
-        supabase.table("profiles").update(safe_updates).eq("id", user_id).execute()
+        if "role" in safe_updates:
+            supabase.rpc("assign_profile_role", {"target": user_id, "desired": safe_updates.pop("role")}).execute()
+        if safe_updates:
+            supabase.table("profiles").update(safe_updates).eq("id", user_id).execute()
 
         logger.info("User updated", target_user_id=user_id, fields=list(safe_updates.keys()), by=user.get("email"))
         return BaseResponse(success=True, message="User updated")
@@ -805,11 +808,7 @@ async def invite_user(
         result = admin_client.auth.admin.invite_user_by_email(email)
 
         if result.user:
-            # Set the role on the profile that will be created by the trigger
-            try:
-                admin_client.table("profiles").update({"role": role}).eq("id", result.user.id).execute()
-            except Exception:
-                pass  # Profile may not exist yet if trigger hasn't fired
+            supabase.rpc("assign_profile_role", {"target": str(result.user.id), "desired": role}).execute()
 
         logger.info("User invited", email=email, role=role, by=user.get("email"))
         return BaseResponse(success=True, message=f"Invitation sent to {email}")
@@ -842,10 +841,7 @@ async def update_user_role(
         if not existing.data:
             raise HTTPException(status_code=404, detail="User not found")
 
-        # Update role
-        supabase.table("profiles").update({
-            "role": update.role.value,
-        }).eq("id", user_id).execute()
+        supabase.rpc("assign_profile_role", {"target": user_id, "desired": update.role.value}).execute()
 
         logger.info(
             "User role updated",
