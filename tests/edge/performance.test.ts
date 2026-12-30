@@ -28,3 +28,22 @@ it('preserves response identity across 100 concurrent reads without leftover tim
   expect(transport).toHaveBeenCalledTimes(ids.length);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('keeps the filing deadline active while reading the response body', async () => {
+  vi.useFakeTimers();
+  transport.mockImplementation(async (_, options) => {
+    const response = json({});
+    response.json = () =>
+      new Promise((_, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('body deadline'), { name: 'AbortError' }));
+        });
+      });
+    return response;
+  });
+  const request = api.finalizeSubmission('s');
+  await vi.advanceTimersByTimeAsync(30000);
+  expect((await request).error).toMatch(/timeout/);
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});

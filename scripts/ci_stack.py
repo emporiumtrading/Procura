@@ -141,6 +141,8 @@ def exercise(users):
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         run, retry = pool.map(prepare, range(2))
     assert run == retry and len(current()["handoffs"]) == 1
+    call("POST",path+"/files",officer,files={"file":("late.txt",sample,"text/plain")},expected=(409,))
+    assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "1"
     package = call("GET",path+"/package",officer).content
     handoff = current()["handoffs"][0]
     assert hashlib.sha256(package).hexdigest() == handoff["package_sha256"]
@@ -230,23 +232,64 @@ def outage():
     raise RuntimeError("Readiness failed to recover")
 
 
+class SyntheticPortal:
+    """An independent receipt ledger. The fixture loses its reply after accepting one package."""
+    def __init__(self):
+        self.entries = []
+
+    def accept(self, archive):
+        with zipfile.ZipFile(io.BytesIO(archive)) as data:
+            manifest = json.loads(data.read("manifest.json"))
+            assert manifest["reference"] == "SYN-001"
+            assert manifest["portal"] == "fixture"
+            for item in manifest["files"]:
+                body = data.read(item["path"])
+                assert item["size"] == len(body) and item["sha256"] == hashlib.sha256(body).hexdigest()
+        self.entries.append({"reference": "SYN-"+secrets.token_hex(10),
+                             "package_sha256":hashlib.sha256(archive).hexdigest(),
+                             "notice":manifest["reference"],"portal":manifest["portal"]})
+        raise TimeoutError("Synthetic acknowledgment loss")
+
+
 def main():
+    assert sql("""select count(*) from pg_proc p join pg_namespace n on p.pronamespace=n.oid
+                  where n.nspname='public' and p.proname in ('add_library_version','prepare_filing','confirm_filing')
+                  and (has_function_privilege('anon',p.oid,'EXECUTE') or
+                       has_function_privilege('authenticated',p.oid,'EXECUTE'))""") == "0"
     users = bootstrap()
     process = launch()
     try:
         path, package, handoff, obj, sample = exercise(users)
+        portal = SyntheticPortal()
+        try:
+            portal.accept(package)
+        except TimeoutError:
+            pending = call("GET",path,users["officer"]["token"]).json()
+            assert pending["status"] != "submitted"
+            assert [h["state"] for h in pending["handoffs"]] == ["prepared"]
+        else:
+            raise AssertionError("Expected a lost reply")
     finally:
         stop(process)
     officer, admin = users["officer"]["token"], users["admin"]["token"]
     process = launch()
     try:
         assert call("GET",path+"/package",officer).content == package
-        receipt = {"reference":"FIXTURE-RECEIPT","handoff_id":handoff["id"],
+        # Observe the existing portal record, never repeat a portal action.
+        evidence, = portal.entries
+        assert handoff["package_sha256"] == evidence["package_sha256"]
+        receipt = {"reference":evidence["reference"],"handoff_id":handoff["id"],
                    "package_sha256":handoff["package_sha256"]}
         call("POST",path+"/receipt",officer,json=receipt)
         call("POST",path+"/receipt?verify=true",officer,json=receipt,expected=(403,))
         call("POST",path+"/receipt?verify=true",admin,json={**receipt,"reference":"WRONG"},expected=(409,))
+        record = call("GET",path,admin).json()
+        assert record["portal"] == evidence["portal"] and record["opportunity"]["external_ref"] == evidence["notice"]
+        assert record["handoffs"][0]["receipt"] == evidence["reference"]
+        assert record["handoffs"][0]["package_sha256"] == evidence["package_sha256"]
         call("POST",path+"/receipt?verify=true",admin,json=receipt)
+        assert len(portal.entries) == 1
+        print("PASS lost acknowledgment, one fixture portal entry and independent ledger reconciliation")
         call("POST",path+"/receipt?verify=true",admin,json=receipt,expected=(409,))
         logs = call("GET","/api/audit-logs/export/json",admin).json()["logs"]
         assert len(logs) == 1

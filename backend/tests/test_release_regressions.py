@@ -193,3 +193,25 @@ async def test_admin_and_settings_share_structured_check(reply, valid):
         client.analyze_json.side_effect = RuntimeError("synthetic-sensitive-detail")
         failed = await test_ai_connection({})
         assert failed["success"] is False and "synthetic-sensitive-detail" not in str(failed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ok", "model_error", "missing_row", "write_error"])
+async def test_manual_qualification_records_partial_failure(mode):
+    from backend.routers import opportunities
+    table = MagicMock()
+    rows = table.select.return_value.in_.return_value.execute.return_value
+    rows.data = [] if mode == "missing_row" else [{"id": "fixture"}]
+    table.update.return_value.eq.return_value.execute.return_value.data = [] if mode == "write_error" else rows.data
+    ai = AsyncMock(return_value={"fit_score": 12, "effort_score": 1, "urgency_score": 2})
+    if mode == "model_error":
+        ai.side_effect = TimeoutError()
+    with patch.object(opportunities, "get_supabase_client", return_value=NS(table=lambda _:table)), \
+         patch("backend.routers.company_profile.get_company_profile", return_value={}), \
+         patch("backend.ai.qualification.is_prefilter_pass", return_value=True), \
+         patch("backend.ai.qualification.qualify_opportunity", new=ai), \
+         patch("backend.workflows.pipeline.run_pipeline", new=AsyncMock()):
+        await opportunities._track_qualification(["fixture"], "user", "r")
+    state = table.update.call_args.args[0]
+    assert state["status"] == ("success" if mode == "ok" else "failed")
+    assert state["errors"] == int(mode != "ok")

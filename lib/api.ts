@@ -39,6 +39,8 @@ class ProcuraAPI {
   ): Promise<APIResponse<T>> {
     if (method !== 'GET') retries = 0;
     for (let attempt = 0; attempt <= retries; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
@@ -48,16 +50,12 @@ class ProcuraAPI {
           headers['Authorization'] = `Bearer ${this.token}`;
         }
 
-        // Create abort controller for timeout
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
         const response = await fetch(`${API_BASE}${endpoint}`, {
           method,
           headers,
           body: body ? JSON.stringify(body) : undefined,
           signal: controller.signal,
-        }).finally(() => clearTimeout(timeoutId));
+        });
 
         const contentType = response.headers.get('content-type') || '';
         const data = contentType.includes('application/json') ? await response.json() : null;
@@ -135,6 +133,8 @@ class ProcuraAPI {
             error instanceof Error ? `${error.message} (${method} ${endpoint})` : 'Unknown error',
           status: 0,
         };
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 

@@ -587,7 +587,7 @@ async def upload_submission_file(
     try:
         submission = (
             supabase.table("submissions")
-            .select("id, owner_id")
+            .select("id, owner_id, status, handoffs:filing_handoffs(id)")
             .eq("id", submission_id)
             .single()
             .execute()
@@ -606,6 +606,9 @@ async def upload_submission_file(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not authorized to upload files to this submission",
             )
+
+        if submission.data.get("status") == "submitted" or submission.data.get("handoffs"):
+            raise HTTPException(409, "Filing frozen. Reconcile before adding attachments.")
 
         # Read in chunks to enforce size limit without buffering unbounded data
         chunks = []

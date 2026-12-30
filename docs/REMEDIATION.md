@@ -2,7 +2,7 @@
 
 Baseline [890e56a](https://github.com/emporiumtrading/Procura/commit/890e56a8875292462a4604d8f755db071e89d3b5). Use the final revision's [pull request checks](https://github.com/emporiumtrading/Procura/pull/13/checks) for results. This is a mapping of controls and residual gates. No row represents independent production acceptance.
 
-**Repository** means the original failure can be checked in source and CI within the manual pilot boundary. **External** means the audit also requires evidence beyond that boundary. Independent review of all P0 findings remains mandatory.
+**Repository** means the original failure can be checked in source and CI within the manual pilot boundary. **Synthetic** means the criterion is covered on an isolated CI stack with real local services and synthetic data. **External** means the audit also requires evidence beyond that boundary. Independent review of all P0 findings remains mandatory.
 
 ## 1. Contain
 
@@ -12,33 +12,42 @@ Baseline [890e56a](https://github.com/emporiumtrading/Procura/commit/890e56a8875
 
 ## 2. Rebuild
 
-- **P-04 · P1 · Repository.** Both creators call open_workspace. The transaction seeds tasks, legal and finance steps and the assigned tracker. The database test checks retries and an older uninitialized draft. Review ambiguous historic approvals separately.
-- **P-05 · P0 · External.** Deterministic package construction validates review state, proposal content, attachment ownership paths, sizes and hashes. Tests cover wrong paths, quarantined and modified bytes, revision invalidation and restart with fixture content. Require an actual private object restore and complete document inventory.
-- **P-08 · P0 · External.** Profile grants restrict updates. A role change uses the audited administrator operation. Embedded SQL verifies denial and allowed cases. Require the managed database grants and real viewer, officer and administrator sessions.
-- **P-10 · P0 · External.** Build guards, local bundled styles and explicit Vercel or Compose routing replace implicit browser defaults. Chromium exercises a local release bundle. Verify hostname ownership, JSON routing, CORS, CSP, sign-in, refresh and upload at the approved release origin.
-- **P-12 · P1 · External.** The shared registry resolves the provider model for generation and connection checks. Fixtures cover invalid scores, model outages, generated sections and preservation of the previous draft. Require provider approval and a reviewed synthetic sample using the actual resolved deployment model.
-- **P-20 · P1 · External.** The scanner must return a complete clean verdict before private upload. Storage policy tests deny browser access under broad fixture grants. Require real scanner, storage permissions, lifecycle enforcement and managed restore evidence. Investigate orphaned uploads before expiry.
+- **P-04 · P1 · Repository.** Both creators use open_workspace. The SQL fixture verifies ordered reviews, tracker assignment, service retries and repair of a legacy pending draft. The API test exercises concurrent creation and checks the queue and task count. Ambiguous historical records still require review.
+- **P-05 · P0 · Synthetic.** The test checks a revised section, renewed approval, a private scanned object, blocked viewer access and deterministic export after an API restart. The restored object is compared with the digest in restored metadata. The officer remains responsible for portal-specific document completeness.
+- **P-08 · P0 · Synthetic.** Explicit grants and restricted profile edits are checked under broad default permissions. The disposable stack tests three Supabase Auth sessions, self-service denial, administrative role assignment and restricted routes. Verify effective grants again before any rollout.
+- **P-10 · P0 · External.** The TLS Nginx fixture serves a release bundle and verifies browser authentication, CSP and reload. The API accepts a scanned upload separately. Verify hostname ownership, end-to-end browser upload, proxy routing and CORS at the approved release origin.
+- **P-12 · P1 · External.** Admin and settings now share strict structured-response validation. The dashboard displays configured model overrides. Synthetic tests cover malformed responses, unavailable providers and preservation of the previous draft. An approved provider and a reviewed sample from the deployed model remain necessary.
+- **P-20 · P1 · External.** A real local ClamAV daemon rejects an inert test signature. Storage blocks direct viewer access and the fixture restores approved bytes. Frozen drafts reject uploads before storage. Production scanner updates, lifecycle enforcement and provider backups require operational evidence.
 
 ## 3. Prove the flow
 
-- **P-01 · P0 · Repository.** Client tests cover single-attempt writes on abort, timeout and HTTP errors. A database lock and unique submission/version pair return one durable handoff. Embedded queries share one database connection. A parallel managed session test remains useful.
-- **P-02 · P0 · External.** Simulation, preparation, receipt reporting and administrator verification are distinct. Rejected and repeated confirmation are tested. Humans must compare independent portal evidence. No external portal acknowledgment or live reconciliation was exercised.
+- **P-01 · P0 · Repository.** The client keeps the deadline active through body parsing. A timeout or server error never replays a write. The local Supabase test sends concurrent requests to the API and checks one durable handoff. The SQL fixture separately exercises serialization.
+- **P-02 · P0 · Synthetic.** The synthetic portal records its own receipt, loses the reply and receives no second filing. The administrator compares its notice, portal, digest and receipt after a restart. Missing, incorrect and repeated confirmations are rejected. A live operator must independently enter and verify evidence.
 - **P-03 · P0 · Repository.** A failed audit insertion rolls the entire confirmation back to needs_review. The next confirmation uses the same handoff. A replay is rejected. The migration adds the historical evidence field without invoking legacy code.
 - **P-14 · P1 · Repository.** Notice ID and solicitation number remain distinct in raw source data. An amendment, mismatch, timeout and unsupported source are covered. Manual and scheduled checks preserve portal disposition.
-- **P-15 · P0 · External.** The versioned signature covers immutable receipt fields. The fixture signs with application code and verifies a restored PostgreSQL row and JSON copy. An altered receipt fails. Require a managed staging export and retained key history.
+- **P-15 · P0 · Synthetic.** Verification uses a versioned payload. The API stores and exports a signed event from local Supabase. The test restores the row into a separate schema, verifies the original signature and rejects an altered receipt. Preserve original keys and source inputs for historical records.
 - **P-19 · P1 · Repository.** The client surfaces HTTP 200 failures, the API returns a terminal read-only simulation and the workspace reloads persistent handoff states. Chromium tests failure, preparation, pending review and confirmation.
 
 ## 4. Rehearse failure
 
 - **P-11 · P1 · External.** Render is manual-only. Compose specifies a broker, one scheduler and a worker. A CI worker consumes the five schedule entries with synthetic bodies. It stops, stale timestamps yield 503 and queued messages finish on restart. Verify Beat timing, real alert delivery and recovery in the selected topology.
-- **P-13 · P1 · Repository.** Discovery distinguishes valid empty, partial and failed results. Failure does not refresh last good. Provider, normalization and database error fixtures cover this boundary. Monitor job freshness in scheduled mode.
-- **P-16 · P1 · External.** Startup validation, bounded database readiness, job freshness and independent liveness have outage and recovery coverage. Verify actual load balancer withdrawal and readmission.
+- **P-13 · P1 · Repository.** Scheduled discovery distinguishes valid empty, partial and failed results. Errors preserve the last good time. Manual sync records background qualification separately, including missing rows and failed writes. Freshness remains observable via job health.
+- **P-16 · P1 · External.** The integration job stops PostgREST, checks HTTP 503 readiness and live process health, starts the service and observes recovery. Actual traffic withdrawal and readmission by a deployed load balancer still require verification.
 
 ## 5. Decide
 
 - **P-17 · P0 · External.** CI gates installs, compile, typecheck, lint, format, tests, audits, frontend build, browser smoke and Docker builds. Test-only Python tools are pinned. The workflow retains local image IDs, distinct from published registry digests. Require protected main, exact-revision review and release image provenance. Existing dependency PRs require rebase and review before merge.
-- **P-18 · P1 · External.** Release builds reject test mode. Browser fixtures exist only in Playwright. The reset request, failed login and protected workspace are synthetic. The manually dispatched staging suite needs dedicated users, isolated secrets, inbox recovery and logout evidence.
+- **P-18 · P1 · Synthetic.** The CI release build rejects test mode. Chromium exercises real local sign-in, reload, restricted navigation, logout, local inbox recovery, password update and reauthentication. Auth and API checks cover all three roles. No hosted identity environment is contacted.
 - **P-21 · P1 · External.** [Pilot scope](../PRD.md) and [operations](PILOT.md) define authority, recovery, stop criteria and proposed retention. Obtain named responders, processor approvals, timed operational recovery, incident and rollback evidence and signed acceptance before live use.
+
+## Second review
+
+The synthetic-stack job runs the actual API against a new local Supabase project on a GitHub-hosted runner. It uses three generated identities, local mail, private object storage and a scanner with a harmless test-only signature. The TLS proxy adapts the Nginx configuration to loopback. The restore copies four tables into a separate schema and restores one file to a different private object key. It does not restore a managed cluster, provider credentials or signing key history. The independent portal fixture is a test ledger. Automated portal dispatch remains disabled.
+
+- [Service, storage, recovery and receipt checks](../scripts/ci_stack.py)
+- [Browser and local email recovery](../scripts/ci_browser.mjs)
+- [Database migration and authorization checks](../scripts/db-regression.cjs)
+- [Provider and workflow regressions](../backend/tests/test_release_regressions.py)
 
 ## Test scope and owners
 
