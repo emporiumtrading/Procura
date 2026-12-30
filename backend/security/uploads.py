@@ -5,8 +5,8 @@ import uuid
 from hashlib import sha256
 from fastapi import HTTPException
 
-from ..config import settings
-from ..database import get_supabase_client
+from backend.config import settings
+from backend.database import get_supabase_client
 
 
 def scan(payload):

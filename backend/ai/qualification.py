@@ -297,6 +297,10 @@ async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) ->
         llm = get_llm_client()
         result = await llm.analyze_json(prompt)
 
+        if not isinstance(result, dict) or not all(
+            type(result.get(key)) in (float, int) for key in ("fit_score", "effort_score", "urgency_score")
+        ):
+            raise ValueError("Missing numeric qualification scores")
         # Clamp scores to [0, 100]
         for key in ("fit_score", "effort_score", "urgency_score"):
             if key in result:
@@ -329,11 +333,5 @@ async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) ->
         return result
 
     except Exception as e:
-        logger.error("Qualification failed", opportunity_id=opp_id, error=str(e))
-        return {
-            "fit_score": 50,
-            "effort_score": 50,
-            "urgency_score": max(0, min(100, 100 - days_until_due * 3)),
-            "summary": "AI qualification unavailable — scores are estimates.",
-            "reasoning": {"error": str(e)},
-        }
+        logger.error("Qualification unavailable", opportunity_id=opp_id, kind=type(e).__name__)
+        raise RuntimeError("AI qualification unavailable. No score recorded.") from None

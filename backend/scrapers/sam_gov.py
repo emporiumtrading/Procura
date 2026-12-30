@@ -31,6 +31,7 @@ class SAMGovConnector(BaseConnector):
         params = {
             "limit": 100,
             "postedFrom": (since or datetime.now(timezone.utc)).strftime("%m/%d/%Y"),
+            "postedTo": datetime.now(timezone.utc).strftime("%m/%d/%Y"),
             "status": "active"
         }
         

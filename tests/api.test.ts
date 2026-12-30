@@ -224,6 +224,17 @@ describe('ProcuraAPI', () => {
   // -------------------------------------------------------
 
   describe('Retry logic', () => {
+    it('does not replay a write after a server error', async () => {
+      fetchMock.mockResolvedValue(createMockResponse(503, { detail: 'Unavailable' }));
+      expect((await api.finalizeSubmission('test')).error).toBe('Unavailable');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves application failures even with HTTP 200', async () => {
+      fetchMock.mockResolvedValue(createMockResponse(200, { status: 'failed', error: 'Review' }));
+      expect((await api.finalizeSubmission('test')).error).toBe('Review');
+    });
+
     it('retries on 5xx errors and eventually succeeds', async () => {
       vi.useFakeTimers();
 

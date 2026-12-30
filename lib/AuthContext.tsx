@@ -63,32 +63,12 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
-const getE2EMockUser = (): User | null => {
-  if (typeof window === 'undefined') return null;
-  // Security: E2E bypass only when explicitly enabled for test builds (VITE_E2E_TEST_MODE=1).
-  // Production deployments must never set this.
-  if (import.meta.env.PROD && import.meta.env.VITE_E2E_TEST_MODE !== '1') return null;
-  if (window.location.search.includes('e2e=1') || window.location.hash.includes('e2e=1')) {
-    return {
-      id: 'e2e-user',
-      email: 'e2e@test.com',
-      app_metadata: {},
-      user_metadata: { role: 'user' },
-      aud: 'authenticated',
-      created_at: '',
-    } as User;
-  }
-  return null;
-};
-
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
-  const e2eUser = getE2EMockUser();
-  const [user, setUser] = useState<User | null>(e2eUser);
+  const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(() => (e2eUser !== null ? false : true));
+  const [loading, setLoading] = useState(true);
 
-  // Fail-fast if Supabase is not configured and we are NOT in an E2E bypass context.
-  if (!supabaseConfigured && !e2eUser) {
+  if (!supabaseConfigured) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-white">
         <div className="text-center max-w-md p-8">
@@ -102,8 +82,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }
 
   useEffect(() => {
-    if (e2eUser !== null) return;
-
     let cancelled = false;
     const safetyTimeout = setTimeout(() => {
       if (!cancelled) {

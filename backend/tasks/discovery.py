@@ -75,6 +75,10 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
         async with connector_class(api_key=api_key) as connector:
             result = await connector.run_discovery(since)
 
+        if result.get("success") is not True:
+            raise RuntimeError("Source did not complete")
+        problems = len(result.get("errors") or [])
+        inserted_count = updated_count = 0
         opps = result.get("opportunities", [])
 
         # ── Upsert all discovered opportunities ──────────────────────────────
@@ -88,14 +92,19 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
 
                 if existing.data:
                     supabase.table("opportunities").update(opp).eq("id", existing.data[0]["id"]).execute()
+                    updated_count += 1
                     # Re-qualify if this is a known opp without scores
                     if existing.data[0].get("fit_score") is None:
                         created_ids.append(existing.data[0]["id"])
                 else:
                     inserted = supabase.table("opportunities").insert(opp).execute()
+                    if not inserted.data:
+                        raise ValueError("Missing insert result")
                     if inserted.data:
+                        inserted_count += 1
                         created_ids.append(inserted.data[0]["id"])
             except Exception as e:
+                problems += 1
                 logger.warning("Failed to upsert opportunity", error=str(e)[:200])
 
         # ── Auto-qualify new/unscored opportunities ──────────────────────────
@@ -130,22 +139,29 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
                         updated_opp = {**opp_row, "fit_score": fit}
                         await run_pipeline(updated_opp, fit)
                     except Exception as pe:
+                        problems += 1
                         logger.warning("Pipeline orchestration failed", opp_id=opp_row.get("id"), error=str(pe)[:200])
 
                 except Exception as e:
+                    problems += 1
                     logger.warning("Auto-qualification failed", opp_id=opp_row.get("id"), error=str(e)[:200])
 
         # ── Update run record ────────────────────────────────────────────────
         end_time = datetime.now(timezone.utc)
         supabase.table("discovery_runs").update({
-            "status": "success",
+            "status": "failed" if problems else "success",
             "end_time": end_time.isoformat(),
             "duration_ms": int((end_time - start_time).total_seconds() * 1000),
             "records_fetched": result.get("records_fetched", 0),
-            "opportunities_created": len(created_ids),
-            "opportunities_updated": len(opps) - len(created_ids),
-            "errors": len(result.get("errors", [])),
+            "opportunities_created": inserted_count,
+            "opportunities_updated": updated_count,
+            "errors": problems,
+            "error_message": "Partial discovery" if problems else None,
         }).eq("id", run_id).execute()
+
+        if problems:
+            logger.warning("Partial discovery", connector=connector_name, count=problems)
+            return {"success": False, "status": "partial", "errors": problems}
 
         if connector_record.data:
             supabase.table("connectors").update({
@@ -162,13 +178,13 @@ async def _run_discovery(connector_name: str, since_days: int, task_id: str):
             qualified=qualified,
             notified=notified,
         )
-        return {"success": True, "fetched": len(opps), "new": len(created_ids), "qualified": qualified, "notified": notified}
+        return {"success": True, "fetched": len(opps), "new": inserted_count, "qualified": qualified, "notified": notified}
 
     except Exception as e:
-        logger.error("Discovery task failed", connector=connector_name, error=str(e))
+        logger.error("Discovery task failed", connector=connector_name, kind=type(e).__name__)
         supabase.table("discovery_runs").update({
             "status": "failed",
             "end_time": datetime.now(timezone.utc).isoformat(),
-            "error_message": str(e)[:500],
+            "error_message": "Discovery unavailable", "errors": 1,
         }).eq("id", run_id).execute()
         raise

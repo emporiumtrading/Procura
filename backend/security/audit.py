@@ -6,15 +6,13 @@ import hmac
 import hashlib
 import json
 from typing import Any
-import structlog
 
-from ..config import settings
 
-logger = structlog.get_logger()
 
 
 def _get_signing_key() -> bytes:
     """Get HMAC signing key"""
+    from backend.config import settings
     key = settings.AUDIT_SIGNING_KEY
     if not key:
         raise ValueError("AUDIT_SIGNING_KEY not configured")

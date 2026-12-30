@@ -1,0 +1,120 @@
+"""Network-free contract tests. Run from the repository root with Python 3.11."""
+import asyncio
+import io
+import json
+import runpy
+import sys
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.automation.submission_engine import build_package, receipt_event, sha
+from backend.model_registry import DEFAULTS, resolve_model
+from backend.readiness import readiness, job_freshness
+
+notices = NS(**runpy.run_path("backend/tasks/notices.py"))
+
+
+class Contracts(unittest.TestCase):
+    def setUp(self):
+        self.file = dict(id="3", storage_path="submission-files/demo/" + "a"*32,
+                         file_size=3, file_name="review.pdf", content_sha256=sha(b"pdf"), scan_status="clean")
+        self.row = dict(id="demo", title="Example", portal="fixture", opportunity={"external_ref": "ref"},
+                        due_date="2027-02-01", package_version=2, approval_status="complete", status="draft",
+                        files=[self.file], proposal_sections={"cover": {"status": "generated", "content": "OK"}})
+
+    def test_repeatable_export(self):
+        body, digest = build_package(self.row, lambda _: b"pdf")
+        self.assertEqual((body, digest), build_package(self.row, lambda _: b"pdf"))
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            manifest = json.loads(z.read("manifest.json"))
+            self.assertEqual(sha(z.read("proposal.json")), manifest["proposal_sha256"])
+            self.assertEqual(z.read("files/1-review.pdf"), b"pdf")
+        self.assertEqual(sha(body), digest)
+
+    def test_unsafe_attachment_states(self):
+        for change in [dict(file_size=4), dict(scan_status="pending"), dict(storage_path="local"),
+                       dict(content_sha256="wrong"), dict(storage_path="submission-files/other/"+"a"*32)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                build_package(dict(self.row, files=[dict(self.file, **change)]), lambda _: b"pdf")
+
+    def test_unapproved_or_incomplete_package(self):
+        for change in [dict(approval_status="pending"), dict(status="submitted"), dict(status="rejected"),
+                       dict(files=[], proposal_sections={}), dict(proposal_sections={"x":{"status":"error"}})]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                build_package(dict(self.row, **change), lambda _: b"pdf")
+
+    def test_receipt_and_export_integrity(self):
+        data = dict(id="job", submission_id="demo", package_version=2, package_sha256="a"*64,
+                    state="needs_review", receipt="ref-123", reported_by="owner")
+        for bad in [dict(receipt=None), dict(state="prepared"), dict(reported_by="admin"), dict(package_version=1)]:
+            with self.assertRaises(ValueError):
+                receipt_event(self.row, dict(data, **bad), "admin")
+        event = receipt_event(self.row, data, "admin")
+        with patch.dict(sys.modules, {"backend.config": NS(settings=NS(AUDIT_SIGNING_KEY="test-only"))}):
+            audit = NS(**runpy.run_path("backend/security/audit.py"))
+            signature = audit.sign_audit_log(event)
+            saved = json.loads(json.dumps(dict(event, confirmation_hash=signature, timestamp="generated", id="db")))
+            self.assertTrue(audit.verify_audit_log(saved, signature))
+            self.assertFalse(audit.verify_audit_log(dict(saved, receipt_id="changed"), signature))
+
+    def test_notice_identity(self):
+        old = dict(noticeId="A", solicitationNumber="B", postedDate="2026-01-01", type="Award")
+        self.assertEqual(notices.query_window(old)["noticeid"], "A")
+        for records, state in [([], "unavailable"), ([old,old], "unavailable"),
+                               ([dict(old,noticeId="B")], "unavailable"), ([old], "unchanged"),
+                               ([dict(old,type="Amendment")], "changed")]:
+            self.assertEqual(notices.compare_notice(old, records)[0]["status"], state)
+
+    def test_provider_registry(self):
+        for provider, default in DEFAULTS.items():
+            self.assertEqual(resolve_model(provider, ""), default)
+            self.assertEqual(resolve_model(provider, "gemini-2.0-flash"), default)
+            with self.assertRaises(ValueError):
+                resolve_model(provider, "unqualified-model")
+
+    def test_recovery(self):
+        config=NS(ENVIRONMENT="test",SCHEDULED_DISCOVERY=False,REDIS_URL="",CLAMD_HOST="",is_production=False)
+        db = MagicMock()
+        for get_db, status in [(lambda: None,503), (lambda:db,200)]:
+            self.assertEqual(asyncio.run(readiness(config, get_db, None))[1], status)
+        config.SCHEDULED_DISCOVERY=True
+        self.assertEqual(asyncio.run(readiness(config, lambda:db, None))[1], 503)
+        redis = MagicMock()
+        for stamp, state in [(None,"stale"),(time.time()-10000,"stale"),(time.time(),"fresh")]:
+            redis.get.return_value=stamp
+            self.assertEqual(job_freshness(redis, {"test":{"schedule":60}})["test"],state)
+
+    def test_scanner_fails_closed(self):
+        class Rejected(Exception):
+            pass
+        with patch.dict(sys.modules, {"backend.config":NS(settings=NS(CLAMD_HOST="fake",CLAMD_PORT=0)),
+                 "backend.database":NS(get_supabase_client=lambda:None), "fastapi":NS(HTTPException=Rejected)}):
+            uploads=NS(**runpy.run_path("backend/security/uploads.py"))
+            with patch("socket.create_connection") as connection:
+                stream=connection.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+                for verdict in [b"stream: sample FOUND\0", b"ERROR\0", b""]:
+                    stream.read.return_value=verdict
+                    with self.assertRaises(Rejected):
+                        uploads.scan(b"sample")
+                stream.read.return_value=b"stream: OK\0"
+                uploads.scan(b"sample")
+                connection.side_effect=TimeoutError()
+                with self.assertRaises(Rejected):
+                    uploads.scan(b"sample")
+
+    def test_release_config(self):
+        self.assertNotIn("e2e=1", Path("lib/AuthContext.tsx").read_text())
+        self.assertNotIn("COPY . ", Path("backend/Dockerfile").read_text())
+        self.assertIn("**", Path("backend/.dockerignore").read_text())
+        self.assertNotIn("browser_use", Path("backend/automation/submission_engine.py").read_text())
+        cfg=json.loads(Path("vercel.json").read_text())
+        self.assertIn("https://procura-backend-ozd2.onrender.com",str(cfg["headers"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -385,6 +385,10 @@ async def trigger_sync(
                 async with connector_class(api_key=resolved_key) as connector:
                     result = await connector.run_discovery(since)
 
+                if result.get("success") is not True:
+                    raise RuntimeError("Feed unavailable")
+                if result.get("errors"):
+                    errors.append(f"{name}: partial feed")
                 opps = result.get("opportunities") or []
                 if opps:
                     # Identify which external_refs are truly new (no fit_score yet)
@@ -426,7 +430,7 @@ async def trigger_sync(
                 run_ids.append(f"inline:{name}")
                 logger.info("Discovery sync completed", connector=name, fetched=len(opps), user_id=user["id"])
             except Exception as exc:
-                errors.append(f"{name}: {str(exc)[:120]}")
+                errors.append(f"{name}: unavailable")
                 logger.warning("Connector sync failed", connector=name, error=str(exc)[:200])
 
         # Run all connectors in parallel — reduces worst-case from 90 s to ~30 s
@@ -442,7 +446,7 @@ async def trigger_sync(
         message = f"{base_msg}. {new_count} new opportunit{'y' if new_count == 1 else 'ies'} queued for AI scoring." if new_count else base_msg
 
         return SyncTriggerResponse(
-            success=True,
+            success=bool(run_ids) and not errors,
             message=message,
             run_ids=run_ids,
         )

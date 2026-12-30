@@ -17,7 +17,7 @@ logger = structlog.get_logger()
 def run_follow_up_checks(self):
     """
     Check all pending follow-ups that are due.
-    Uses browser-use to check portal status for submitted applications.
+    Checks public source notices only.
     """
     return asyncio.run(_run_follow_up_checks())
 
@@ -82,11 +82,16 @@ async def _run_follow_up_checks():
                     "status": new_status,
                     "last_checked_at": datetime.now(timezone.utc).isoformat(),
                     "last_result": result,
-                    "portal_status": result.get("status"),
+
                     "checks_performed": follow_up["checks_performed"] + 1,
                     "next_check_at": next_check.isoformat(),
                 }
 
+                if result["status"] in ("unavailable", "unsupported"):
+                    update_data["status"] = "pending"
+                    update_data.pop("last_checked_at")
+                    if result["status"] == "unsupported":
+                        update_data["auto_check"] = False
                 if result.get("analysis"):
                     update_data["ai_change_summary"] = result["analysis"]
 
@@ -111,35 +116,6 @@ async def _run_follow_up_checks():
                         except Exception:
                             pass
 
-                    # Check for award
-                    portal_status = (result.get("status") or "").lower()
-                    if "award" in portal_status or "won" in portal_status:
-                        supabase.table("follow_ups").update({
-                            "status": "awarded",
-                        }).eq("id", follow_up["id"]).execute()
-
-                        # Auto-create correspondence record for the award
-                        try:
-                            supabase.table("correspondence").insert({
-                                "submission_id": follow_up.get("submission_id"),
-                                "opportunity_id": follow_up.get("opportunity_id"),
-                                "type": "award_notice",
-                                "status": "new",
-                                "subject": f"Contract Award Detected: {submission.get('title', '')}",
-                                "body": result.get("analysis", "Award detected via automated status check."),
-                                "source": "ai_detected",
-                                "ai_summary": result.get("analysis"),
-                                "ai_sentiment": "positive",
-                                "ai_suggested_actions": [
-                                    "Review award details",
-                                    "Confirm acceptance",
-                                    "Begin contract onboarding",
-                                    "Notify team members",
-                                ],
-                            }).execute()
-                        except Exception:
-                            pass
-
             except Exception as e:
                 logger.error("Follow-up check failed", follow_up_id=follow_up["id"], error=str(e))
 
@@ -152,74 +128,33 @@ async def _run_follow_up_checks():
 
 
 async def _check_opportunity_status(opportunity_id: str, supabase) -> dict:
-    """
-    Check the current status of an opportunity from its source.
-    Uses the source API (SAM.gov, GovCon) to pull latest data.
-    """
-    if not opportunity_id:
-        return {"status": "unknown", "changed": False}
+    from ..api_keys import get_api_key
+    from .notices import query_window, compare_notice
+    import httpx
 
+    unavailable = {"status": "unavailable", "changed": False}
     try:
-        opp = (
-            supabase.table("opportunities")
-            .select("external_ref, source, status, raw_data")
-            .eq("id", opportunity_id)
-            .single()
-            .execute()
-        )
-        if not opp.data:
-            return {"status": "not_found", "changed": False}
-
-        # Re-fetch from source API if possible
-        from ..api_keys import get_api_key
-
-        source = opp.data["source"]
-        external_ref = opp.data["external_ref"]
-        old_status = opp.data.get("status")
-
-        if source == "sam.gov" or source == "sam":
-            api_key = get_api_key("SAM_GOV_API_KEY")
-            if api_key:
-                import httpx
-                async with httpx.AsyncClient(timeout=15) as client:
-                    resp = await client.get(
-                        f"https://api.sam.gov/opportunities/v2/search",
-                        params={"api_key": api_key, "solnum": external_ref, "limit": 1},
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        opps = data.get("opportunitiesData", [])
-                        if opps:
-                            new_raw = opps[0]
-                            new_status = new_raw.get("type", "").lower()
-
-                            changed = new_status != old_status
-                            analysis = None
-                            if changed:
-                                analysis = f"Status changed from '{old_status}' to '{new_status}' on SAM.gov"
-
-                                # Update the opportunity record
-                                supabase.table("opportunities").update({
-                                    "raw_data": new_raw,
-                                }).eq("id", opportunity_id).execute()
-
-                            return {
-                                "status": new_status,
-                                "changed": changed,
-                                "analysis": analysis,
-                                "source": "sam.gov",
-                            }
-
-        # For other sources or if API check fails, return current status
-        return {
-            "status": old_status or "unknown",
-            "changed": False,
-            "source": source,
-        }
-
-    except Exception as e:
-        logger.warning("Opportunity status check failed", opportunity_id=opportunity_id, error=str(e))
-        return {"status": "error", "changed": False, "error": str(e)}
+        opp = supabase.table("opportunities").select("source,raw_data").eq(
+            "id", opportunity_id).single().execute().data
+        if not opp:
+            return unavailable
+        if opp["source"] not in ("sam", "sam.gov"):
+            return {"status": "unsupported", "changed": False}
+        key = get_api_key("SAM_GOV_API_KEY")
+        old = opp.get("raw_data") or {}
+        if not key or not old.get("noticeId"):
+            return unavailable
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get("https://api.sam.gov/opportunities/v2/search",
+                                        headers={"X-Api-Key": key}, params=query_window(old))
+            response.raise_for_status()
+        outcome, current = compare_notice(old, response.json()["opportunitiesData"])
+        if current and outcome["changed"]:
+            supabase.table("opportunities").update({"raw_data": current}).eq("id", opportunity_id).execute()
+        return outcome
+    except Exception as exc:
+        logger.warning("Notice unavailable", kind=type(exc).__name__)
+        return unavailable
 
 
 @celery_app.task(bind=True, max_retries=2)

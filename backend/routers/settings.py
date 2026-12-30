@@ -18,6 +18,7 @@ from ..api_keys import (
     invalidate_cache,
 )
 from ..config import settings
+from ..model_registry import DEFAULTS, resolve_model
 
 logger = structlog.get_logger()
 
@@ -139,41 +140,14 @@ async def test_api_key(
         return {"success": False, "error": "API key not configured"}
 
     try:
-        if key_name == "ANTHROPIC_API_KEY":
-            import anthropic
-            client = anthropic.Anthropic(api_key=resolved)
-            response = client.messages.create(
-                model="claude-sonnet-4-20250514",
-                max_tokens=10,
-                messages=[{"role": "user", "content": "Say OK"}],
-            )
-            return {"success": True, "provider": "anthropic", "message": "Connected"}
-
-        elif key_name == "OPENAI_API_KEY":
-            import openai
-            client = openai.OpenAI(api_key=resolved)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                max_tokens=10,
-                messages=[{"role": "user", "content": "Say OK"}],
-            )
-            return {"success": True, "provider": "openai", "message": "Connected"}
-
-        elif key_name == "GOOGLE_API_KEY":
-            try:
-                from google import genai
-                client = genai.Client(api_key=resolved)
-                response = client.models.generate_content(
-                    model="gemini-2.0-flash",
-                    contents="Say OK",
-                )
-                return {"success": True, "provider": "google", "message": "Connected"}
-            except ImportError:
-                import google.generativeai as genai_legacy
-                genai_legacy.configure(api_key=resolved)
-                model = genai_legacy.GenerativeModel("gemini-pro")
-                model.generate_content("Say OK")
-                return {"success": True, "provider": "google", "message": "Connected"}
+        if key_name in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"}:
+            from ..ai.llm_client import get_llm_client
+            client = get_llm_client(key_name.split("_")[0].lower())
+            result = await client.analyze_json('Respond with exactly {"ready":true}')
+            if result != {"ready": True}:
+                return {"success": False, "error": "Model response failed validation"}
+            return {"success": True, "provider": client.provider, "model": client.model,
+                    "message": "Structured model response verified"}
 
         elif key_name == "GOVCON_API_KEY":
             import httpx
@@ -248,9 +222,16 @@ async def get_general_settings(
     except Exception:
         pass
 
+    provider = db_settings.get("llm_provider", settings.PROCURA_LLM_PROVIDER)
+    if not isinstance(provider, str):
+        provider = settings.PROCURA_LLM_PROVIDER
+    try:
+        effective = resolve_model(provider, db_settings.get("llm_model", settings.LLM_MODEL))
+    except ValueError:
+        effective = "unavailable"
     return {
-        "llm_provider": db_settings.get("llm_provider", settings.PROCURA_LLM_PROVIDER),
-        "llm_model": db_settings.get("llm_model", settings.LLM_MODEL),
+        "llm_provider": provider,
+        "llm_model": effective,
         "llm_temperature": float(db_settings.get("llm_temperature", settings.LLM_TEMPERATURE)),
         "llm_max_tokens": int(db_settings.get("llm_max_tokens", settings.LLM_MAX_TOKENS)),
         "openmanus_url": db_settings.get("openmanus_url", settings.OPENMANUS_API_URL),
@@ -269,6 +250,14 @@ async def update_general_settings(
 
     client = get_supabase_client()
     updated = {}
+    if body.llm_provider or body.llm_model:
+        provider = body.llm_provider or (await get_general_settings(user))["llm_provider"]
+        if provider not in DEFAULTS:
+            raise HTTPException(422, "Unsupported provider")
+        try:
+            body.llm_model = resolve_model(provider, body.llm_model)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     fields = {
         "llm_provider": body.llm_provider,
@@ -289,7 +278,7 @@ async def update_general_settings(
                 }).execute()
                 updated[key] = value
             except Exception as e:
-                logger.warning("Failed to update setting", key=key, error=str(e)[:200])
+                raise HTTPException(503, "Setting could not be saved. Reload settings.") from None
 
     logger.info("General settings updated", keys=list(updated.keys()), by=user.get("email"))
     return {"success": True, "updated": updated}

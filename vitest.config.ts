@@ -9,16 +9,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.{ts,tsx}'],
-    exclude: [
-      'tests/ui/**',
-      'tests/uat/**',
-      'tests/functional/ingestion.test.ts',
-      'tests/edge/data-corruption.test.ts',
-      'tests/edge/performance.test.ts',
-      'tests/edge/external-failure.test.ts',
-      'node_modules',
-      'dist',
-    ],
+    exclude: ['tests/ui/**', 'tests/uat/**', 'node_modules', 'dist'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

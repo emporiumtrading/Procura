@@ -222,7 +222,8 @@ const SubmissionWorkspace: React.FC = () => {
         const result = await api.saveSections(submissionId, submission.package_version, sections);
         if (result.error) throw new Error(result.error);
       } else if (action === 'prepare') {
-        const warning = 'Freeze this approved version for manual filing? No portal action will occur.';
+        const warning =
+          'Freeze this approved version for manual filing? No portal action will occur.';
         if (!window.confirm(warning)) return;
         const result = await api.finalizeSubmission(submissionId);
         if (result.error) throw new Error(result.error);
@@ -422,7 +423,11 @@ const SubmissionWorkspace: React.FC = () => {
       setApprovingStep(stepName);
       setError(null);
       try {
-        const response = await api.approveSubmission(submissionId, stepName, submission?.package_version ?? 0);
+        const response = await api.approveSubmission(
+          submissionId,
+          stepName,
+          submission?.package_version ?? 0
+        );
         if (response.error) throw new Error(response.error);
         await loadSubmission();
       } catch (err) {
@@ -447,7 +452,11 @@ const SubmissionWorkspace: React.FC = () => {
       setApprovingStep(stepName);
       setError(null);
       try {
-        const response = await api.rejectSubmission(submissionId, reason.trim(), submission?.package_version ?? 0);
+        const response = await api.rejectSubmission(
+          submissionId,
+          reason.trim(),
+          submission?.package_version ?? 0
+        );
         if (response.error) throw new Error(response.error);
         await loadSubmission();
       } catch (err) {
@@ -560,7 +569,9 @@ const SubmissionWorkspace: React.FC = () => {
               {!handoff && (
                 <button
                   onClick={() => handleSubmit(unsaved ? 'save' : 'prepare')}
-                  disabled={isSubmitting || (!unsaved && submission?.approval_status !== 'complete')}
+                  disabled={
+                    isSubmitting || (!unsaved && submission?.approval_status !== 'complete')
+                  }
                   className="px-3 py-2 bg-gray-900 text-white rounded-lg text-sm disabled:opacity-50"
                 >
                   {unsaved ? 'Save and restart review' : 'Prepare manual filing'}
@@ -571,20 +582,31 @@ const SubmissionWorkspace: React.FC = () => {
           {handoff && (
             <div className="mb-4 rounded-lg bg-slate-100 p-3 text-sm" role="status">
               <strong>
-                {handoff.state === 'confirmed' ? 'Receipt verified' : handoff.state === 'needs_review'
-                    ? 'Awaiting independent administrator review' : 'Prepared for manual filing'}
+                {handoff.state === 'confirmed'
+                  ? 'Receipt verified'
+                  : handoff.state === 'needs_review'
+                  ? 'Awaiting independent administrator review'
+                  : 'Prepared for manual filing'}
               </strong>
               <p className="break-all">Package SHA-256 {handoff.package_sha256}</p>
               {handoff.state === 'prepared' && (
                 <>
                   <p>Procura has not sent this package. Check the portal before filing once.</p>
-                  <button className="mr-4 underline" onClick={() => handleSubmit('export')} disabled={isSubmitting}>
+                  <button
+                    className="mr-4 underline"
+                    onClick={() => handleSubmit('export')}
+                    disabled={isSubmitting}
+                  >
                     Download package
                   </button>
                 </>
               )}
               {handoff.state !== 'confirmed' && (
-                <button className="underline" onClick={() => handleSubmit('receipt')} disabled={isSubmitting}>
+                <button
+                  className="underline"
+                  onClick={() => handleSubmit('receipt')}
+                  disabled={isSubmitting}
+                >
                   {handoff.state === 'prepared' ? 'Record portal receipt' : 'Verify against portal'}
                 </button>
               )}
@@ -648,10 +670,10 @@ const SubmissionWorkspace: React.FC = () => {
                     step.status === 'approved'
                       ? 'bg-green-50 border-green-200'
                       : step.status === 'rejected'
-                        ? 'bg-red-50 border-red-200'
-                        : step.status === 'pending'
-                          ? 'bg-amber-50 border-amber-200'
-                          : 'bg-gray-50 border-gray-200'
+                      ? 'bg-red-50 border-red-200'
+                      : step.status === 'pending'
+                      ? 'bg-amber-50 border-amber-200'
+                      : 'bg-gray-50 border-gray-200'
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -660,10 +682,10 @@ const SubmissionWorkspace: React.FC = () => {
                         step.status === 'approved'
                           ? 'text-green-600'
                           : step.status === 'rejected'
-                            ? 'text-red-600'
-                            : step.status === 'pending'
-                              ? 'text-amber-600'
-                              : 'text-gray-400'
+                          ? 'text-red-600'
+                          : step.status === 'pending'
+                          ? 'text-amber-600'
+                          : 'text-gray-400'
                       }`}
                     >
                       {step.status === 'approved' ? (
@@ -680,10 +702,10 @@ const SubmissionWorkspace: React.FC = () => {
                           step.status === 'approved'
                             ? 'text-green-800'
                             : step.status === 'rejected'
-                              ? 'text-red-800'
-                              : step.status === 'pending'
-                                ? 'text-amber-800'
-                                : 'text-gray-500'
+                            ? 'text-red-800'
+                            : step.status === 'pending'
+                            ? 'text-amber-800'
+                            : 'text-gray-500'
                         }`}
                       >
                         {step.label}
@@ -693,19 +715,19 @@ const SubmissionWorkspace: React.FC = () => {
                           step.status === 'approved'
                             ? 'text-green-600'
                             : step.status === 'rejected'
-                              ? 'text-red-600'
-                              : step.status === 'pending'
-                                ? 'text-amber-600'
-                                : 'text-gray-400'
+                            ? 'text-red-600'
+                            : step.status === 'pending'
+                            ? 'text-amber-600'
+                            : 'text-gray-400'
                         }`}
                       >
                         {step.status === 'approved'
                           ? 'Approved'
                           : step.status === 'rejected'
-                            ? 'Rejected'
-                            : step.status === 'pending'
-                              ? 'Pending'
-                              : 'Waiting'}
+                          ? 'Rejected'
+                          : step.status === 'pending'
+                          ? 'Pending'
+                          : 'Waiting'}
                       </p>
                     </div>
                   </div>
@@ -790,8 +812,8 @@ const SubmissionWorkspace: React.FC = () => {
                       task.completed
                         ? 'bg-green-50 border-green-100'
                         : task.locked
-                          ? 'bg-gray-50 border-gray-200'
-                          : 'bg-white border-gray-100 hover:border-gray-200'
+                        ? 'bg-gray-50 border-gray-200'
+                        : 'bg-white border-gray-100 hover:border-gray-200'
                     }`}
                   >
                     <button
@@ -810,7 +832,9 @@ const SubmissionWorkspace: React.FC = () => {
                     </button>
                     <div className="flex-1 min-w-0">
                       <p
-                        className={`text-sm font-medium ${task.completed ? 'text-gray-500 line-through' : 'text-gray-900'}`}
+                        className={`text-sm font-medium ${
+                          task.completed ? 'text-gray-500 line-through' : 'text-gray-900'
+                        }`}
                       >
                         {task.title}
                       </p>
@@ -855,8 +879,8 @@ const SubmissionWorkspace: React.FC = () => {
                         doc.scan_status === 'clean'
                           ? 'bg-green-100 text-green-700'
                           : doc.scan_status === 'pending'
-                            ? 'bg-amber-100 text-amber-700'
-                            : 'bg-gray-100 text-gray-600'
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-gray-100 text-gray-600'
                       }`}
                     >
                       {doc.scan_status ?? 'pending'}
@@ -1106,8 +1130,8 @@ const SubmissionWorkspace: React.FC = () => {
                           complianceResult.fit_score >= 70
                             ? 'text-green-600'
                             : complianceResult.fit_score >= 40
-                              ? 'text-amber-600'
-                              : 'text-red-600'
+                            ? 'text-amber-600'
+                            : 'text-red-600'
                         }`}
                       >
                         {complianceResult.fit_score}/100
@@ -1119,8 +1143,8 @@ const SubmissionWorkspace: React.FC = () => {
                           complianceResult.fit_score >= 70
                             ? 'bg-green-500'
                             : complianceResult.fit_score >= 40
-                              ? 'bg-amber-500'
-                              : 'bg-red-500'
+                            ? 'bg-amber-500'
+                            : 'bg-red-500'
                         }`}
                         style={{ width: `${complianceResult.fit_score}%` }}
                       />

@@ -3,6 +3,7 @@ Procura Backend Configuration
 Loads all environment variables and provides type-safe access
 """
 import os
+from .model_registry import DEFAULTS
 from functools import lru_cache
 from typing import Optional
 from pydantic import model_validator
@@ -43,13 +44,13 @@ class Settings(BaseSettings):
     # ===========================================
     # LLM Provider Configuration
     # ===========================================
-    PROCURA_LLM_PROVIDER: str = "anthropic"  # anthropic, openai, google
+    PROCURA_LLM_PROVIDER: str = "google"  # anthropic, openai, google
     ANTHROPIC_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
     GOOGLE_API_KEY: Optional[str] = None
     
     # LLM Settings
-    LLM_MODEL: str = "claude-3-5-sonnet-20241022"
+    LLM_MODEL: str = DEFAULTS["google"]
     LLM_MAX_TOKENS: int = 2048
     LLM_TEMPERATURE: float = 0.3
     
@@ -121,6 +122,8 @@ class Settings(BaseSettings):
             missing.append("VAULT_ENCRYPTION_KEY")
         if not (self.AUDIT_SIGNING_KEY or "").strip():
             missing.append("AUDIT_SIGNING_KEY")
+        if self.SCHEDULED_DISCOVERY and not self.REDIS_URL.strip():
+            missing.append("REDIS_URL")
         if missing:
             raise ValueError(
                 f"Production requires these secrets: {', '.join(missing)}. "

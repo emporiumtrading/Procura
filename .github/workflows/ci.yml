@@ -1,12 +1,50 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+      - name: Audit Python dependencies
+        if: always()
+        run: pipx run pip-audit -r backend/requirements.txt
+
+  release-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install isolated PostgreSQL engine
+        run: npm install --prefix "$RUNNER_TEMP/db" --ignore-scripts --no-audit @electric-sql/pglite@0.3.16
+      - name: Validate schema upgrade, roles and filing transactions
+        run: NODE_PATH="$RUNNER_TEMP/db/node_modules" node scripts/db-regression.cjs
+      - name: Run offline functional contracts
+        run: python scripts/release_checks.py -v
+
   # ===========================================
   # Backend Tests
   # ===========================================
@@ -27,11 +65,8 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements-test.txt
 
-      - name: Audit Python dependencies
-        run: pip install pip-audit && python -m pip_audit -r backend/requirements.txt
-        continue-on-error: true
 
       - name: Run backend tests
         env:
@@ -58,15 +93,12 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Audit npm dependencies
-        run: npm audit --audit-level=high
-        continue-on-error: true
 
       - name: Typecheck
         run: npm run typecheck
@@ -85,15 +117,21 @@ jobs:
           VITE_SUPABASE_URL: https://test.supabase.co
           VITE_SUPABASE_ANON_KEY: test-anon-key
           VITE_API_URL: /api
-        run: npm run build
+        run: |
+          npm run build
+          if grep -rF "e2e@test.com" dist; then exit 1; fi
+          if VITE_E2E_TEST_MODE=1 npm run build; then exit 1; fi
 
   # ===========================================
   # E2E Tests (Playwright)
   # ===========================================
   e2e-test:
     runs-on: ubuntu-latest
-    needs: [backend-test, frontend-test]
-    timeout-minutes: 15
+    # Full identity tests require the isolated, approved staging environment.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    environment: staging
+    needs: [backend-test, frontend-test, release-contracts]
+    timeout-minutes: 20
 
     services:
       redis:
@@ -117,7 +155,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements-test.txt
 
       - name: Start backend server
         env:
@@ -129,12 +167,12 @@ jobs:
           DEBUG: "true"
         run: |
           uvicorn backend.main:app --host 0.0.0.0 --port 8001 &
-          sleep 3
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://localhost:8001/health
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
 
       - name: Install frontend dependencies
@@ -144,14 +182,13 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.E2E_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.E2E_SUPABASE_ANON_KEY }}
-          VITE_API_URL: http://localhost:8001/api
-          VITE_E2E_TEST_MODE: "1"
+          VITE_API_URL: /api
         run: npm run build
 
       - name: Start frontend preview server
         run: |
           npx vite preview --port 3000 --host &
-          sleep 2
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://localhost:3000/
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
@@ -164,7 +201,7 @@ jobs:
           E2E_USER_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
           E2E_ADMIN_EMAIL: ${{ secrets.E2E_ADMIN_EMAIL }}
           E2E_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD }}
-        run: npx playwright test --project=chromium
+        run: npx playwright test tests/e2e --project=chromium
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
@@ -179,14 +216,18 @@ jobs:
   # ===========================================
   docker-build:
     runs-on: ubuntu-latest
-    needs: [backend-test, frontend-test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release-contracts]
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Build backend image
-        run: docker build -t procura-backend ./backend
+        run: |
+          echo "PROCURA_BUILD_SENTINEL=TEST_ONLY" > backend/.env
+          docker build -t procura-backend ./backend
+          docker save procura-backend > "$RUNNER_TEMP/backend.tar"
+          python scripts/check_image.py "$RUNNER_TEMP/backend.tar"
+          rm backend/.env
 
       - name: Build frontend image
         run: |

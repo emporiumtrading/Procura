@@ -28,30 +28,7 @@ def _resolve_general_setting(key: str, fallback: Any) -> Any:
     return fallback
 
 
-_PROVIDER_DEFAULT_MODELS = {
-    "anthropic": "claude-3-5-sonnet-20241022",
-    "openai": "gpt-4o",
-    "google": "gemini-2.0-flash",
-}
-
-
-def _resolve_model_for_provider(provider: str, model: str) -> str:
-    """
-    Return the configured model unless it clearly belongs to a different provider,
-    in which case substitute the provider's default.  This prevents sending a
-    Claude model name to Google or an OpenAI model name to Anthropic.
-    """
-    if not model:
-        return _PROVIDER_DEFAULT_MODELS.get(provider, model)
-
-    model_lower = model.lower()
-    if provider == "google" and (model_lower.startswith("claude") or model_lower.startswith("gpt")):
-        return _PROVIDER_DEFAULT_MODELS["google"]
-    if provider == "openai" and (model_lower.startswith("claude") or model_lower.startswith("gemini")):
-        return _PROVIDER_DEFAULT_MODELS["openai"]
-    if provider == "anthropic" and (model_lower.startswith("gpt") or model_lower.startswith("gemini")):
-        return _PROVIDER_DEFAULT_MODELS["anthropic"]
-    return model
+from ..model_registry import resolve_model as _resolve_model_for_provider
 
 
 class LLMClient:
@@ -59,13 +36,14 @@ class LLMClient:
 
     def __init__(self, provider: Optional[str] = None):
         resolved_provider = _resolve_general_setting("llm_provider", settings.PROCURA_LLM_PROVIDER)
-        self.provider = provider or resolved_provider
+        self.provider = provider or (resolved_provider if isinstance(resolved_provider, str) else settings.PROCURA_LLM_PROVIDER)
         raw_model = _resolve_general_setting("llm_model", settings.LLM_MODEL)
         self.model = _resolve_model_for_provider(self.provider, raw_model)
         self.temperature = float(_resolve_general_setting("llm_temperature", settings.LLM_TEMPERATURE))
         self.max_tokens = int(_resolve_general_setting("llm_max_tokens", settings.LLM_MAX_TOKENS))
         self._client = None
         self._google_sdk: Optional[str] = None
+        logger.info("Model selected", provider=self.provider, model=self.model)
         self._init_client()
 
     def _init_client(self):
@@ -132,7 +110,7 @@ class LLMClient:
 
             elif self.provider == "openai" and self._client:
                 response = self._client.chat.completions.create(
-                    model=self.model if "gpt" in self.model else "gpt-4-turbo-preview",
+                    model=self.model,
                     max_tokens=max_tokens,
                     messages=[{"role": "user", "content": prompt}]
                 )
@@ -168,8 +146,8 @@ class LLMClient:
                 raise ValueError(f"LLM provider '{self.provider}' not configured")
 
         except Exception as e:
-            logger.error("LLM completion failed", provider=self.provider, error=str(e))
-            raise
+            logger.error("LLM completion failed", provider=self.provider, kind=type(e).__name__)
+            raise RuntimeError("AI service unavailable") from None
 
     async def analyze_json(self, prompt: str, schema: Optional[Dict] = None) -> Dict[str, Any]:
         """Generate structured JSON response"""

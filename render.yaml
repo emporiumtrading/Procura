@@ -31,7 +31,7 @@ services:
       - key: PROCURA_LLM_PROVIDER
         value: google
       - key: LLM_MODEL
-        value: gemini-2.0-flash
+        value: gemini-3.5-flash-lite
       - key: LLM_MAX_TOKENS
         value: "2048"
       - key: LLM_TEMPERATURE
@@ -55,11 +55,13 @@ services:
       - key: AUDIT_SIGNING_KEY
         sync: false
 
-      # ── Redis (optional — enables Celery scheduled discovery) ──
-      # Add a Redis service on Render and set this to enable scheduled auto-discovery.
-      # Without it the app works fine; use the "Sync" button manually.
-      # - key: REDIS_URL
-      #   sync: false
+      # Web-only deployment. Scheduled jobs run only in the Compose topology.
+      - key: SCHEDULED_DISCOVERY
+        value: "false"
+      - key: REDIS_URL
+        value: ""
+      - key: CLAMD_HOST
+        sync: false
 
       # ── Rate limiting (in-memory fallback when no Redis) ──
       - key: RATE_LIMIT_PER_MINUTE

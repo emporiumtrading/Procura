@@ -290,7 +290,9 @@ const Settings: React.FC = () => {
         {/* Test result */}
         {testResult && (
           <div
-            className={`flex items-center gap-2 mb-3 p-2 rounded-lg text-xs font-medium ${testResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}
+            className={`flex items-center gap-2 mb-3 p-2 rounded-lg text-xs font-medium ${
+              testResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+            }`}
           >
             {testResult.success ? <CheckCircle size={14} /> : <XCircle size={14} />}
             {testResult.success
@@ -649,7 +651,9 @@ const Settings: React.FC = () => {
                     <div className="flex justify-between p-3 bg-gray-50 rounded-lg">
                       <span className="text-gray-500">Debug Mode</span>
                       <span
-                        className={`font-medium ${general.debug ? 'text-amber-600' : 'text-green-600'}`}
+                        className={`font-medium ${
+                          general.debug ? 'text-amber-600' : 'text-green-600'
+                        }`}
                       >
                         {general.debug ? 'Enabled' : 'Disabled'}
                       </span>

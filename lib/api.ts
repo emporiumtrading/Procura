@@ -116,7 +116,9 @@ class ProcuraAPI {
             continue;
           }
           return {
-            error: `Request timeout after ${Math.round(timeoutMs / 1000)} seconds (${method} ${endpoint})`,
+            error: `Request timeout after ${Math.round(
+              timeoutMs / 1000
+            )} seconds (${method} ${endpoint})`,
             status: 0,
           };
         }
@@ -587,7 +589,10 @@ class ProcuraAPI {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      return { error: data?.detail || data?.message || `Upload failed (${response.status})`, data: null };
+      return {
+        error: data?.detail || data?.message || `Upload failed (${response.status})`,
+        data: null,
+      };
     }
     return { data, error: null };
   }
@@ -604,7 +609,10 @@ class ProcuraAPI {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      return { error: data?.detail || data?.message || `Upload failed (${response.status})`, data: null };
+      return {
+        error: data?.detail || data?.message || `Upload failed (${response.status})`,
+        data: null,
+      };
     }
     return { data, error: null };
   }
