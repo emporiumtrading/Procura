@@ -1,10 +1,5 @@
 export type OpportunityStatus =
-  | 'new'
-  | 'reviewing'
-  | 'qualified'
-  | 'disqualified'
-  | 'submitted'
-  | string;
+  'new' | 'reviewing' | 'qualified' | 'disqualified' | 'submitted' | string;
 
 export type OpportunityRecord = {
   id: string;

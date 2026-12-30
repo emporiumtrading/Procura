@@ -110,10 +110,7 @@ const useDashboardLayoutMode = (ref: React.RefObject<HTMLElement | null>) => {
   return mode;
 };
 
-const BACKEND_BASE = (import.meta.env.VITE_API_URL || '/api').replace(
-  /\/api$/,
-  ''
-);
+const BACKEND_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/api$/, '');
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();

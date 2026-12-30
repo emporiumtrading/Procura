@@ -38,14 +38,7 @@ import {
 import { api } from '../lib/api';
 
 type AdminSection =
-  | 'overview'
-  | 'users'
-  | 'discovery'
-  | 'connectors'
-  | 'ai'
-  | 'settings'
-  | 'security'
-  | 'audit';
+  'overview' | 'users' | 'discovery' | 'connectors' | 'ai' | 'settings' | 'security' | 'audit';
 
 interface Metric {
   label: string;

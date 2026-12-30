@@ -11,33 +11,26 @@ permissions:
   contents: read
 
 jobs:
-  refresh-review:
+  browser-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Prepare dependency and formatting patch for review
+      - run: npm ci
+      - name: Exercise the release bundle with synthetic responses
+        env:
+          VITE_SUPABASE_URL: https://test.supabase.co
+          VITE_SUPABASE_ANON_KEY: synthetic
+          VITE_API_URL: /api
         run: |
-          rm package-lock.json
-          npx --yes npm@10.9.4 install --ignore-scripts --no-audit || npx --yes npm@11 install --ignore-scripts --no-audit || npm install --legacy-peer-deps --ignore-scripts --no-audit
-          npm audit --audit-level=high || echo "Review advisories"
-          cp package-lock.json dependencies.patch
-          npx --no-install prettier --write "**/*.{ts,tsx,js,jsx,json,css,md}"
-          git diff --no-ext-diff -- . ':!package.json' ':!package-lock.json' > formatting.patch
-          wc -c *.patch
-          echo "Review dependency lock changes"
-          gzip -nc dependencies.patch | base64 -w 1000 | sed 's/^/LOCKPATCH /'
-          gzip -nc formatting.patch | base64 -w 1000 | sed 's/^/FORMATPATCH /'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: review-patches
-          path: "*.patch"
-          retention-days: 1
+          npm run build
+          npx playwright install --with-deps chromium
+          npx vite preview --host 127.0.0.1 --port 3000 --strictPort &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
+          E2E_BASE_URL=http://127.0.0.1:3000 npx playwright test tests/e2e/landing.spec.ts tests/release --project=chromium --retries=0
 
   dependency-review:
     runs-on: ubuntu-latest
@@ -158,9 +151,9 @@ jobs:
   e2e-test:
     runs-on: ubuntu-latest
     # Full identity tests require the isolated, approved staging environment.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     environment: staging
-    needs: [backend-test, frontend-test, release-contracts]
+    needs: [backend-test, frontend-test, release-contracts, dependency-review, browser-smoke, docker-build]
     timeout-minutes: 20
 
     services:
@@ -233,14 +226,6 @@ jobs:
           E2E_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD }}
         run: npx playwright test tests/e2e --project=chromium
 
-      - name: Upload Playwright report
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 14
-
   # ===========================================
   # Docker Build (validate only)
   # ===========================================
@@ -265,3 +250,11 @@ jobs:
             --build-arg VITE_SUPABASE_URL=https://placeholder.supabase.co \
             --build-arg VITE_SUPABASE_ANON_KEY=placeholder \
             -t procura-frontend .
+      - name: Record tested image IDs
+        run: |
+          docker image inspect --format '{{.Id}}' procura-backend procura-frontend | tee image-ids.txt
+          docker run --rm --entrypoint python procura-backend -c "from backend.automation.submission_engine import build_package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-image-ids
+          path: image-ids.txt
