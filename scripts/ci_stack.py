@@ -30,6 +30,7 @@ os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABAS
                   ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
+from scripts.ci_recovery import recover, snapshot
 
 
 def call(method, route, token=None, expected=(200, 201, 204), **options):
@@ -399,6 +400,7 @@ def main():
         assert record["portal"] == evidence["portal"] and record["opportunity"]["external_ref"] == evidence["notice"]
         assert record["handoffs"][0]["receipt"] == evidence["reference"]
         assert record["handoffs"][0]["package_sha256"] == evidence["package_sha256"]
+        pending_backup = snapshot(sql, lambda key: call("GET","/storage/v1/object/"+key,service).content)
         call("POST",path+"/receipt?verify=true",admin,json=receipt)
         assert len(portal.entries) == 1
         print("PASS lost acknowledgment, one fixture portal entry and independent ledger reconciliation")
@@ -413,6 +415,7 @@ def main():
         print("PASS API restart, independent receipt and signed JSON export with alteration rejection")
         call("POST","/auth/v1/logout",officer)
         print("PASS local sign-out",flush=True)
+        recover(sql, pending_backup, users, event, portal.entries)
         recovered = check_restore(obj,sample,event)
         # This generated local fixture has a separate, already verified recovery copy.
         assert stack["API_URL"] == local and sample == b"Synthetic proposal exhibit"
