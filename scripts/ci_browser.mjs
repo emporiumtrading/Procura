@@ -98,6 +98,15 @@ try {
       const file = await download;
       assert.equal(file.suggestedFilename(), 'sample.txt');
       assert.deepEqual(readFileSync(await file.path()), body);
+      await page.goto(root + '/#/documents');
+      await submit('Upload Document');
+      await page.getByPlaceholder(/Company Capability Statement/).fill('Synthetic qualifications');
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'library.txt', mimeType:'text/plain', buffer: Buffer.from('First synthetic version')
+      });
+      await submit('Upload');
+      await page.getByRole('button', {name:'Archive Synthetic qualifications'}).waitFor();
+      stdout.write('PASS browser library upload with file selected after name\n');
       assert.deepEqual(errors, []);
       stdout.write('PASS same-origin browser upload, scanned JSON, reload and byte-identical download without CSP or CORS errors\n');
       return;

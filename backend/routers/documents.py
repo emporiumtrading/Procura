@@ -199,6 +199,8 @@ async def upload_new_version(
 
         if user["role"] != "admin" and existing.data.get("uploaded_by") != user["id"]:
             raise HTTPException(403, "Only the owner or an administrator can replace a document")
+        if not existing.data.get("is_latest"):
+            raise HTTPException(409, "This version is no longer active")
 
         # Read in chunks to enforce size limit
         max_size = 50 * 1024 * 1024
@@ -290,21 +292,14 @@ async def delete_document(
     supabase: Client = Depends(get_request_supabase),
     user: dict = Depends(require_officer)
 ):
-    """Delete a document from the library"""
+    """Archive the active version. Existing references and storage are preserved."""
     try:
-        existing = supabase.table("document_library").select("uploaded_by").eq("id", document_id).single().execute()
-        if not existing.data:
-            raise HTTPException(status_code=404, detail="Document not found")
-        if user.get("role") != "admin" and existing.data.get("uploaded_by") != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized to delete this document")
-
-        supabase.table("document_library").delete().eq("id", document_id).execute()
-        return {"success": True, "message": "Document deleted"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to delete document", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to delete document")
+        result = supabase.rpc("archive_library_version", {"target": document_id}).execute()
+    except Exception:
+        raise HTTPException(503, "Archive unconfirmed. Reload the library.") from None
+    if result.data is not True:
+        raise HTTPException(409, "An active document and its owner or administrator are required")
+    return {"success": True, "status": "archived"}
 
 
 # ===========================================
@@ -322,7 +317,7 @@ async def link_document_to_submission(
     """Link a library document to a submission for reuse"""
     try:
         # Verify both exist
-        doc = supabase.table("document_library").select("id, name, usage_count, scan_status").eq("id", document_id).single().execute()
+        doc = supabase.table("document_library").select("id, name, usage_count, scan_status, uploaded_by, is_latest").eq("id", document_id).single().execute()
         if not doc.data:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -330,6 +325,10 @@ async def link_document_to_submission(
         if not sub.data:
             raise HTTPException(status_code=404, detail="Submission not found")
 
+        if user.get("role") != "admin" and doc.data.get("uploaded_by") != user["id"]:
+            raise HTTPException(403, "Only the uploader or an administrator may link this version")
+        if not doc.data.get("is_latest"):
+            raise HTTPException(409, "This version is no longer active")
         if doc.data.get("scan_status") != "clean":
             raise HTTPException(409, "Rescan document before linking")
         # Create link

@@ -35,7 +35,9 @@ async function main() {
     insert into submissions(id,opportunity_id,owner_id,title,portal,due_date)
     values('${legacy}','${opp}','${admin}','old','fixture',current_date+1);
   `);
-  await exec(read(fs.readFileSync('supabase/release.list','utf8').trim()));
+  for (const file of fs.readFileSync('supabase/release.list','utf8').trim().split('\n')) {
+    await exec(read(file));
+  }
   await exec(`create schema storage;
     create table storage.buckets(id text primary key,name text,public boolean);
     create table storage.objects(bucket_id text,name text);

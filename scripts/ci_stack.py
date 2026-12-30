@@ -128,6 +128,27 @@ def verify_origins(route):
     print("PASS release proxy preflight permits configured test origin and declines unrelated origin",flush=True)
 
 
+def library_check(sid, officer, viewer):
+    first, = call("GET","/api/documents",officer).json()["data"]
+    route = "/api/documents/"+first["id"]
+    call("DELETE",route,viewer,expected=(403,))
+    call("DELETE","/rest/v1/document_library?id=eq."+first["id"],officer,expected=(403,))
+    updated = call("POST",route+"/new-version",officer,files={
+        "file":("revised.txt",b"Second synthetic version","text/plain")}).json()
+    assert updated["version"] == 2 and updated["parent_id"] == first["id"]
+    call("POST",route+"/link/"+sid,officer,expected=(409,))
+    route = "/api/documents/"+updated["id"]
+    call("POST",route+"/link/"+sid,officer)
+    assert call("DELETE",route,officer).json()["status"] == "archived"
+    assert not call("GET","/api/documents",officer).json()["data"]
+    call("POST",route+"/link/"+sid,officer,expected=(409,))
+    call("POST",route+"/new-version",officer,files={
+        "file":("late.txt",b"not stored","text/plain")},expected=(409,))
+    assert sql("select count(*) from activity_logs where action='archive'") == "1"
+    assert sql("select count(*) from storage.objects where bucket_id='document-library'") == "2"
+    print("PASS version retirement blocks reuse and preserves linked document and archive event",flush=True)
+
+
 def exercise(users):
     viewer, officer, admin = [users[name]["token"] for name in ("viewer","officer","admin")]
     uid = users["officer"]["id"]
@@ -171,6 +192,7 @@ def exercise(users):
         wait_route(True)
         verify_origins(path+"/files")
         browser_check(users["officer"], sid)
+        library_check(sid, officer, viewer)
     record, = call("GET","/rest/v1/submission_files?submission_id=eq."+sid,service).json()
     route = path+"/files/"+record["id"]
     call("GET",route,viewer,expected=(403,))
@@ -218,7 +240,9 @@ def exercise(users):
     handoff = current()["handoffs"][0]
     assert hashlib.sha256(package).hexdigest() == handoff["package_sha256"]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert archive.read("files/1-sample.txt") == sample
+        members = {name.split("-",1)[1]:archive.read(name) for name in archive.namelist()
+                   if name.startswith("files/")}
+        assert members == {"sample.txt":sample, "revised.txt":b"Second synthetic version"}
         assert json.loads(archive.read("proposal.json")) == sections and len(sections) == 5
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["reference"] == notice["external_ref"] and manifest["portal"] == "fixture"
@@ -280,11 +304,12 @@ def check_restore(obj, sample, event):
     elapsed = round((time.monotonic()-started)*1000)
     report = sql(Path("supabase/storage_inventory.sql").read_text())
     rows = [line.split("|") for line in report.splitlines()]
-    assert [(row[0],row[3]) for row in rows] == [("linked","f"), ("unreferenced","f")]
-    assert rows[1][1] == recovered.removeprefix("/storage/v1/object/")
+    assert [(row[0],row[3]) for row in rows] == [("linked","f")] * 3 + [("unreferenced","f")]
+    assert rows[-1][1] == recovered.removeprefix("/storage/v1/object/")
     print("PASS storage inventory distinguishes live reference and unlinked restore, no deletion")
     print("PASS synthetic table and object restore, verified signature and bytes, elapsed ms",
           elapsed,flush=True)
+    return recovered
 
 
 def outage():
@@ -376,7 +401,17 @@ def main():
         print("PASS API restart, independent receipt and signed JSON export with alteration rejection")
         call("POST","/auth/v1/logout",officer)
         print("PASS local sign-out",flush=True)
-        check_restore(obj,sample,event)
+        recovered = check_restore(obj,sample,event)
+        # This generated local fixture has a separate, already verified recovery copy.
+        assert stack["API_URL"] == local and sample == b"Synthetic proposal exhibit"
+        file_path = path+"/files/"+record["files"][0]["id"]
+        call("PUT",obj,service,content=b"X"*len(sample),headers={"Content-Type":"text/plain"})
+        call("GET",file_path,admin,expected=(409,))
+        restored_bytes = call("GET",recovered,service).content
+        assert restored_bytes == sample
+        call("PUT",obj,service,content=restored_bytes,headers={"Content-Type":"text/plain"})
+        assert call("GET",file_path,admin).content == sample
+        print("PASS changed object refused and verified recovery bytes readable through API",flush=True)
         wait_route(True)
         browser_check(users["viewer"])
         outage()
@@ -393,6 +428,9 @@ def main():
             wait_route(True)
             restored = call("GET",path,admin).json()
             assert restored["status"] == "submitted"
+            if version == ".":
+                assert call("GET",file_path,admin).content == sample
+                print("PASS candidate restart retrieves exact restored attachment",flush=True)
             confirmed, = restored["handoffs"]
             assert confirmed["state"] == "confirmed" and confirmed["id"] == handoff["id"]
             assert confirmed["receipt"] == evidence["reference"]
