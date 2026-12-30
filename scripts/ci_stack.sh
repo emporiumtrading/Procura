@@ -48,4 +48,16 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$work/ce
   -days 1 -subj /CN=127.0.0.1 2>/dev/null
 export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
 VITE_SUPABASE_URL=https://127.0.0.1:8443 VITE_API_URL=/api npm run build
+# Exercise the checked-in Compose router, exposing only a runner-local port.
+sed -e 's/bind :8080/bind 127.0.0.1:18080/' -e 's/backend:8001/127.0.0.1:8001/' haproxy.cfg > "$work/haproxy.cfg"
+chmod 644 "$work/haproxy.cfg"
+router_image="$(awk '/image: haproxy:/ {print $2}' docker-compose.yml)"
+docker run --detach --name procura-ci-router --network host \
+  -v "$work/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$router_image"
+trap 'docker rm -f procura-ci-router >/dev/null; kill "$clam" 2>/dev/null || true' EXIT
+sleep 1
+if [ "$(docker inspect -f '{{.State.Running}}' procura-ci-router)" != true ]; then
+  docker logs procura-ci-router
+  exit 1
+fi
 python -m scripts.ci_stack

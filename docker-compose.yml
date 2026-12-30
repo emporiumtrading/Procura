@@ -13,6 +13,15 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:80"
     depends_on:
+      router:
+        condition: service_started
+    restart: unless-stopped
+
+  router:
+    image: haproxy:3.2-alpine
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
@@ -24,8 +33,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports:
-      - "${BACKEND_PORT:-8001}:8001"
+    expose:
+      - "8001"
     env_file:
       - ./backend/.env
     environment:

@@ -885,7 +885,17 @@ const SubmissionWorkspace: React.FC = () => {
                     >
                       {doc.scan_status ?? 'pending'}
                     </span>
-                    <button className="p-1.5 hover:bg-gray-100 rounded-lg">
+                    <button
+                      aria-label={`Download ${doc.file_name}`}
+                      disabled={doc.scan_status !== 'clean'}
+                      onClick={() => {
+                        setError(null);
+                        api
+                          .downloadAttachment(submissionId, doc.id, doc.file_name)
+                          .catch(() => setError('Unable to download this verified attachment.'));
+                      }}
+                      className="p-1.5 hover:bg-gray-100 rounded-lg disabled:opacity-40"
+                    >
                       <Download size={16} className="text-gray-400" />
                     </button>
                   </div>
@@ -903,7 +913,7 @@ const SubmissionWorkspace: React.FC = () => {
             />
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
+              disabled={isUploading || Boolean(handoff) || submission?.status === 'submitted'}
               className="flex items-center justify-center gap-2 w-full mt-4 py-3 border-2 border-dashed border-gray-200 rounded-lg text-sm text-gray-500 hover:border-gray-300 hover:text-gray-700 transition-all disabled:opacity-60"
             >
               {isUploading ? (

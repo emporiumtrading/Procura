@@ -12,7 +12,7 @@ from fastapi import Response
 from ..database import get_supabase_client
 from ..security.audit import sign_audit_log
 from ..security.uploads import store_private
-from ..automation.submission_engine import build_package, receipt_event
+from ..automation.submission_engine import build_package, receipt_event, verified_attachment
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -571,6 +571,36 @@ async def update_task(
 # ===========================================
 
 
+
+
+@router.get("/{submission_id}/files/{file_id}")
+def download_submission_file(submission_id: uuid.UUID, file_id: uuid.UUID,
+                             supabase: Client = Depends(get_request_supabase),
+                             user: dict = Depends(require_officer)):
+    # Resolve access through the user's scoped client before any service-role object read.
+    sid = str(submission_id)
+    rows = (supabase.table("submissions").select("owner_id").eq("id", sid).execute().data)
+    if not rows or (rows[0]["owner_id"] != user["id"] and user["role"] != "admin"):
+        raise HTTPException(404, "Attachment unavailable")
+    files = (supabase.table("submission_files")
+             .select("storage_path,scan_status,file_size,content_sha256")
+             .eq("submission_id", sid).eq("id", str(file_id)).execute().data)
+    if not files:
+        raise HTTPException(404, "Attachment unavailable")
+
+    def read(path):
+        bucket, key = path.split("/", 1)
+        return get_supabase_client().storage.from_(bucket).download(key)
+
+    try:
+        body = verified_attachment(sid, files[0], read)
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(409, "Attachment requires verification") from None
+    except Exception:
+        raise HTTPException(503, "Private storage unavailable") from None
+    return Response(body, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "attachment"})
 
 
 @router.post("/{submission_id}/files", status_code=status.HTTP_201_CREATED)

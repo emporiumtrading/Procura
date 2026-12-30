@@ -119,11 +119,19 @@ def exercise(users):
          expected=(422,))
     assert not current()["files"]
     sample = b"Synthetic proposal exhibit"
-    record = call("POST",path+"/files",officer,files={"file":("sample.txt",sample,"text/plain")}).json()
+    wait_route(True)
+    browser_check(users["officer"], sid)
+    record, = call("GET","/rest/v1/submission_files?submission_id=eq."+sid,service).json()
+    route = path+"/files/"+record["id"]
+    call("GET",route,viewer,expected=(403,))
+    assert call("GET",route,officer).content == sample
+    assert call("GET",route,admin).headers["cache-control"] == "no-store"
     assert record["scan_status"] == "clean"
     assert record["content_sha256"] == hashlib.sha256(sample).hexdigest()
     obj = "/storage/v1/object/"+record["storage_path"]
     call("GET",obj,viewer,expected=(400,401,403,404))
+    call("PUT",obj,viewer,content=b"denied",expected=(400,401,403,404))
+    call("DELETE",obj,viewer,expected=(200,400,401,403,404))
     assert call("GET",obj,service).content == sample
     print("PASS concurrent draft retries, real clamd test definition, private Storage and metadata",flush=True)
     version = current()["package_version"]
@@ -154,8 +162,8 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def browser_check(account):
-    server = Path("nginx.conf").read_text().replace("http://backend:", "http://127.0.0.1:")
+def start_proxy():
+    server = Path("nginx.conf").read_text().replace("http://router:8080", "http://127.0.0.1:18080")
     server = server.replace("/usr/share/nginx/html", str(Path("dist").resolve()))
     server = server.replace("listen 80;", f"""listen 127.0.0.1:8443 ssl;
     ssl_certificate {work}/cert.pem;
@@ -176,14 +184,32 @@ uwsgi_temp_path {work}/uwsgi;
 {server}
 }}
 """)
-    proxy = subprocess.Popen(["/usr/sbin/nginx", "-c", str(conf), "-g", "daemon off;"])
-    try:
-        time.sleep(.5)
-        assert proxy.poll() is None
-        subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
-            "email":account["email"],"password":account["password"]}),text=True,check=True)
-    finally:
-        stop(proxy)
+    return subprocess.Popen(["/usr/sbin/nginx", "-c", str(conf), "-g", "daemon off;"])
+
+
+def browser_check(account, sid=None):
+    subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
+        "email":account["email"],"password":account["password"],"sid":sid}),text=True,check=True)
+
+
+def wait_route(ready):
+    # An unauthenticated request reaches FastAPI only while the server is in rotation.
+    with httpx.Client(base_url="https://127.0.0.1:8443", trust_env=False, verify=False, timeout=10) as client:
+        for _ in range(40):
+            try:
+                response = client.get("/api/submissions")
+                if ready and response.status_code == 401:
+                    health = client.get("/api/health")
+                    assert health.status_code == 200 and health.json()["checks"]["database"] == "connected"
+                    return
+                if not ready and response.status_code == 503 and response.json() == {"status":"unavailable"}:
+                    for _ in range(3):
+                        assert client.get("/api/submissions").status_code == 503
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(.5)
+    raise RuntimeError("Router did not reach expected readiness")
 
 
 def check_restore(obj, sample, event):
@@ -222,10 +248,14 @@ def outage():
     try:
         call("GET","/health",expected=(503,))
         call("GET","/live")
+        wait_route(False)
+        call("GET","/api/submissions",expected=(401,))
+        print("PASS router withdrew traffic while API still accepted direct requests",flush=True)
     finally:
         subprocess.run(["docker","start",container],check=True,stdout=subprocess.DEVNULL)
     for _ in range(30):
         if httpx.get(api+"/health",trust_env=False).status_code==200:
+            wait_route(True)
             print("PASS PostgREST stop, readiness withdrawal, liveness and recovery",flush=True)
             return
         time.sleep(1)
@@ -302,6 +332,7 @@ def main():
         call("POST","/auth/v1/logout",officer)
         print("PASS local sign-out",flush=True)
         check_restore(obj,sample,event)
+        wait_route(True)
         browser_check(users["viewer"])
         outage()
     finally:
@@ -309,4 +340,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    proxy = start_proxy()
+    try:
+        main()
+    finally:
+        stop(proxy)

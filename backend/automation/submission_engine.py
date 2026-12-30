@@ -16,6 +16,22 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def verified_attachment(submission_id, item, download, remaining=MAX_PACKAGE, *, library=False):
+    """Bind private reads to the expected bucket, owner, scan result and immutable digest."""
+    path = item["storage_path"]
+    prefix = "submission-files/" + submission_id + "/"
+    if library:
+        prefix = "document-library/" + item["uploaded_by"] + "/"
+    if (item["scan_status"] != "clean" or not path.startswith(prefix)
+            or not re.fullmatch("[0-9a-f]{32}", path[len(prefix):])
+            or not 0 < item["file_size"] <= remaining):
+        raise ValueError("Unverified attachment")
+    body = download(path)
+    if len(body) != item["file_size"] or sha(body) != item["content_sha256"]:
+        raise ValueError("Attachment changed")
+    return body
+
+
 def build_package(row, download):
     if row["approval_status"] != "complete" or row["status"] in ("submitted", "rejected"):
         raise ValueError("Review required")
@@ -46,17 +62,7 @@ def build_package(row, download):
     with ZipFile(data, "w") as archive:
         archive.writestr(ZipInfo("proposal.json"), proposal)
         for item in files:
-            path = item["storage_path"]
-            prefix = "submission-files/" + row["id"] + "/"
-            if item.get("library"):
-                prefix = "document-library/" + item["uploaded_by"] + "/"
-            if (item["scan_status"] != "clean" or not path.startswith(prefix)
-                    or not re.fullmatch("[0-9a-f]{32}", path[len(prefix):])
-                    or not 0 < item["file_size"] <= remaining):
-                raise ValueError("Unverified attachment")
-            body = download(path)
-            if len(body) != item["file_size"] or sha(body) != item["content_sha256"]:
-                raise ValueError("Attachment changed")
+            body = verified_attachment(row["id"], item, download, remaining, library=item.get("library", False))
             remaining -= len(body)
             filename = re.sub(r"[^a-zA-Z0-9_.-]", "_", item["file_name"])[:140]
             dest = f"files/{len(manifest['files']) + 1}-{filename}"

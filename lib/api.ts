@@ -523,6 +523,22 @@ class ProcuraAPI {
     });
   }
 
+  async downloadAttachment(id: string, fileId: string, name: string) {
+    const response = await fetch(API_BASE + '/submissions/' + id + '/files/' + fileId, {
+      headers: { Authorization: 'Bearer ' + this.token },
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream') {
+      throw new Error('Download blocked. Check access and file verification.');
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = name.replace(/[^a-zA-Z0-9_.-]/g, '_');
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   async exportPackage(id: string) {
     const response = await fetch(API_BASE + '/submissions/' + id + '/package', {
       headers: { Authorization: 'Bearer ' + this.token },

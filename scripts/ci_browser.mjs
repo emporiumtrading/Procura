@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
 import { env, stdout } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -39,6 +40,29 @@ try {
     await page.getByTitle('Sign out').waitFor();
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
+    if (account.sid) {
+      await page.goto(root + '/#/workspace/' + account.sid);
+      await page.getByText('No documents uploaded yet.').waitFor();
+      const body = Buffer.from('Synthetic proposal exhibit');
+      const path = root + '/api/submissions/' + account.sid + '/files';
+      const upload = page.waitForResponse(r => r.url() === path && r.request().method() === 'POST');
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'sample.txt', mimeType: 'text/plain', buffer: body
+      });
+      const result = await upload;
+      assert.equal(result.status(), 201);
+      assert.equal((await result.json()).scan_status, 'clean');
+      await page.getByText('sample.txt', {exact:true}).waitFor();
+      await page.reload();
+      const download = page.waitForEvent('download');
+      await submit('Download sample.txt');
+      const file = await download;
+      assert.equal(file.suggestedFilename(), 'sample.txt');
+      assert.deepEqual(readFileSync(await file.path()), body);
+      assert.deepEqual(errors, []);
+      stdout.write('PASS same-origin browser upload, scanned JSON, reload and byte-identical download without CSP or CORS errors\n');
+      return;
+    }
     await page.goto(root + '/#/admin');
     await page.waitForURL('**/#/access-denied');
     await page.getByTitle('Sign out').click();
@@ -47,36 +71,38 @@ try {
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
   await login(account.password);
-  stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
-  await page.getByText('Forgot password?').click();
-  await email();
-  await submit('Send Reset Link');
-  await page.getByText('Password reset email sent!').waitFor();
-  const inbox = 'http://127.0.0.1:54324/api/v1';
-  let link;
-  for (let count=0;count<20 && !link;count++) {
-    const mail = await (await fetch(inbox+'/messages')).json();
-    const message = mail.messages?.find(m=>m.To.some(t=>t.Address===account.email));
-    if(message) {
-      const item = await (await fetch(inbox+'/message/'+message.ID)).json();
-      link = item.HTML.match(/href="([^"]*\/verify\?[^"]*)"/i)?.[1]?.replaceAll('&amp;', '&');
+  if (!account.sid) {
+    stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
+    await page.getByText('Forgot password?').click();
+    await email();
+    await submit('Send Reset Link');
+    await page.getByText('Password reset email sent!').waitFor();
+    const inbox = 'http://127.0.0.1:54324/api/v1';
+    let link;
+    for (let count=0;count<20 && !link;count++) {
+      const mail = await (await fetch(inbox+'/messages')).json();
+      const message = mail.messages?.find(m=>m.To.some(t=>t.Address===account.email));
+      if(message) {
+        const item = await (await fetch(inbox+'/message/'+message.ID)).json();
+        link = item.HTML.match(/href="([^"]*\/verify\?[^"]*)"/i)?.[1]?.replaceAll('&amp;', '&');
+      }
+      if(!link) await delay(500);
     }
-    if(!link) await delay(500);
+    if (!link || new URL(link).origin !== 'http://127.0.0.1:54321') throw new Error('Local verification link missing');
+    const response = await fetch(link, {redirect:'manual'});
+    const target = response.headers.get('location');
+    if(!target || new URL(target).origin !== root) throw new Error('Unexpected recovery origin');
+    await page.goto(target).catch(()=>{ throw new Error('Recovery navigation failed'); });
+    const password = randomBytes(20).toString('hex')+'Z7!a';
+    await page.getByPlaceholder(/^Min\. 12/).fill(password);
+    await page.getByPlaceholder('Repeat password').fill(password);
+    await submit('Update Password');
+    await page.getByText('Password updated. Please sign in again.').waitFor();
+    await page.waitForFunction("!window.localStorage.getItem('procura-auth-token')");
+    await login(password);
+    assert.deepEqual(errors,[]);
+    stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
   }
-  if (!link || new URL(link).origin !== 'http://127.0.0.1:54321') throw new Error('Local verification link missing');
-  const response = await fetch(link, {redirect:'manual'});
-  const target = response.headers.get('location');
-  if(!target || new URL(target).origin !== root) throw new Error('Unexpected recovery origin');
-  await page.goto(target).catch(()=>{ throw new Error('Recovery navigation failed'); });
-  const password = randomBytes(20).toString('hex')+'Z7!a';
-  await page.getByPlaceholder(/^Min\. 12/).fill(password);
-  await page.getByPlaceholder('Repeat password').fill(password);
-  await submit('Update Password');
-  await page.getByText('Password updated. Please sign in again.').waitFor();
-  await page.waitForFunction("!window.localStorage.getItem('procura-auth-token')");
-  await login(password);
-  assert.deepEqual(errors,[]);
-  stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
 } finally {
   await browser.close();
 }
