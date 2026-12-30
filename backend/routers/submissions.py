@@ -359,8 +359,7 @@ async def create_submission(
         submission_data["owner_id"] = user["id"]
         submission_data["title"] = submission.title or opp.data["title"]
 
-        response = supabase.table("submissions").insert(submission_data).execute()
-        submission_id = response.data[0]["id"]
+        submission_id = supabase.rpc("open_workspace", {"item": submission_data}).execute().data
 
         # The database trigger seeds both manual and automatic drafts atomically.
         logger.info("Submission created", id=submission_id, opportunity_id=submission.opportunity_id)

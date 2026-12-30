@@ -11,7 +11,7 @@ grant select on profiles to authenticated;
 create function public.assign_profile_role(target uuid, desired user_role) returns void
 language plpgsql security definer set search_path=pg_catalog,public as $$
 begin
-  if not public.is_admin() or target = auth.uid() or desired is null then
+  if public.is_admin() is not true or target = auth.uid() or desired is null then
     raise insufficient_privilege;
   end if;
   update profiles set role=desired where id=target;
@@ -56,7 +56,7 @@ revoke insert,update,delete on submissions from public,anon,authenticated;
 grant insert(opportunity_id,owner_id,title,portal,due_date,notes), update(proposal_sections,notes,due_date,estimated_value) on submissions to authenticated;
 grant select on submissions,submission_files,approval_workflows,submission_tasks to authenticated;
 create policy officer_writes on submissions as restrictive for insert to authenticated
- with check(get_user_role() in ('admin','contract_officer'));
+ with check(owner_id=auth.uid() and get_user_role() in ('admin','contract_officer'));
 create policy officer_edits on submissions as restrictive for update to authenticated
  using(get_user_role() in ('admin','contract_officer'));
 
@@ -81,6 +81,35 @@ create function public.init_workspace() returns trigger language plpgsql securit
 set search_path=pg_catalog,public as $$
 begin perform seed_workspace(new); return new; end $$;
 create trigger workspace_insert after insert on submissions for each row execute function init_workspace();
+-- Serialize retries for the same opportunity in both application entry points.
+-- A completed or ambiguous historical pursuit must be reconciled before reuse.
+create function public.open_workspace(item jsonb) returns uuid
+language plpgsql security invoker set search_path=pg_catalog,public as $$
+declare oid_arg uuid:=(item->>'opportunity_id')::uuid;
+ actor uuid:=(item->>'owner_id')::uuid;
+ existing uuid; previous text;
+begin
+ if current_user <> 'service_role' and
+    (actor is distinct from auth.uid() or coalesce(get_user_role()::text,'') not in ('admin','contract_officer'))
+ then raise insufficient_privilege; end if;
+ if not exists(select from profiles where id=actor and role in ('admin','contract_officer'))
+ then raise insufficient_privilege; end if;
+ perform pg_advisory_xact_lock(hashtextextended(oid_arg::text,0));
+ select id,status::text into existing,previous from submissions
+ where owner_id=actor and opportunity_id=oid_arg order by created_at desc,id limit 1;
+ if existing is not null then
+   if previous <> 'draft' or exists(select from filing_handoffs where submission_id=existing)
+   then raise exception 'Reconcile prior pursuit'; end if;
+   return existing;
+ end if;
+ insert into submissions(opportunity_id,owner_id,title,portal,due_date,notes)
+ values(oid_arg,actor,item->>'title',item->>'portal',(item->>'due_date')::date,item->>'notes')
+ returning id into existing;
+ return existing;
+end $$;
+revoke all on function open_workspace(jsonb) from public;
+grant execute on function open_workspace(jsonb) to authenticated,service_role;
+
 -- Do not infer approvals on old records. Leave ambiguous histories for reconciliation.
 select seed_workspace(s) from submissions s where status='draft' and approval_status='pending'
  and owner_id is not null and not exists(select from approval_workflows w where w.submission_id=s.id and w.status<>'pending');
@@ -206,6 +235,8 @@ begin
  if h.state<>'needs_review' or h.reported_by is null or actor=h.reported_by or
  not exists(select from profiles where id=actor and role='admin') or
  h.package_version<>s.package_version or s.approval_status is distinct from 'complete' or
+ s.id::text is distinct from event->>'submission_id' or actor::text is distinct from event->>'created_by' or
+ (select external_ref from opportunities where id=s.opportunity_id) is distinct from event->>'submission_ref' or
  h.receipt is distinct from event->>'receipt_id' or s.portal is distinct from event->>'portal' or
  h.package_sha256 is distinct from event#>>'{metadata,package_sha256}' or
  h.id::text is distinct from event#>>'{metadata,handoff_id}' then raise exception 'Independent verification required'; end if;

@@ -11,7 +11,7 @@ it('distinguishes successful empty discovery from a source outage', async () => 
   expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toEqual({ connector_name: 'sam' });
 });
 
-it.each(['partial', 'failed'])('shows %s discovery errors without reissuing sync', async (state) => {
+it.each(['partial', 'failed'])('%s sync shows errors without retry', async (state) => {
   transport.mockResolvedValue(json({ success: false, status: state, message: 'Check source' }));
   expect((await api.triggerSync('sam')).error).toBe('Check source');
   expect(transport).toHaveBeenCalledTimes(1);

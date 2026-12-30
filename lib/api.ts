@@ -479,7 +479,6 @@ class ProcuraAPI {
     llm_model?: string;
     llm_temperature?: number;
     llm_max_tokens?: number;
-    openmanus_url?: string;
   }) {
     return this.request<any>('PUT', '/settings/general', data);
   }

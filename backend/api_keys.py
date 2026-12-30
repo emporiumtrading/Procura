@@ -48,12 +48,6 @@ MANAGED_KEYS = {
         "description": "Alternative LLM provider",
         "test_url": None,
     },
-    "OPENMANUS_API_KEY": {
-        "label": "OpenManus",
-        "category": "automation",
-        "description": "Browser automation for form submission",
-        "test_url": None,
-    },
 }
 
 # In-memory cache of DB-stored keys (refreshed on write or explicit reload)

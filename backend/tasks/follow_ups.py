@@ -42,6 +42,7 @@ async def _run_follow_up_checks():
             logger.info("No follow-ups due for checking")
             return {"checked": 0, "updated": 0}
 
+        errors = 0
         checked = 0
         updated = 0
 
@@ -56,8 +57,7 @@ async def _run_follow_up_checks():
 
                 submission = follow_up.get("submission", {})
 
-                # For submitted applications, we attempt a portal status check
-                # using AI to analyze the opportunity status from the source
+                # Only compare public source notices.
                 result = await _check_opportunity_status(
                     follow_up["opportunity_id"],
                     supabase,
@@ -88,6 +88,8 @@ async def _run_follow_up_checks():
                 }
 
                 if result["status"] in ("unavailable", "unsupported"):
+                    errors += 1
+                    update_data.pop("checks_performed")
                     update_data["status"] = "pending"
                     update_data.pop("last_checked_at")
                     if result["status"] == "unsupported":
@@ -117,10 +119,11 @@ async def _run_follow_up_checks():
                             pass
 
             except Exception as e:
+                errors += 1
                 logger.error("Follow-up check failed", follow_up_id=follow_up["id"], error=str(e))
 
         logger.info("Follow-up checks completed", checked=checked, updated=updated)
-        return {"checked": checked, "updated": updated}
+        return {"success": errors == 0, "errors": errors, "checked": checked, "updated": updated}
 
     except Exception as e:
         logger.error("Follow-up check task failed", error=str(e))
@@ -175,14 +178,15 @@ async def _sync_all_submissions():
         active = (
             supabase.table("submissions")
             .select("id, opportunity_id, due_date, owner_id, title")
-            .not_.is_("status", "submitted")
-            .not_.is_("status", "rejected")
+            .neq("status", "submitted")
+            .neq("status", "rejected")
             .execute()
         )
 
         if not active.data:
             return {"synced": 0}
 
+        errors = 0
         synced = 0
         for sub in active.data:
             try:
@@ -194,6 +198,7 @@ async def _sync_all_submissions():
                     .execute()
                 )
                 if not opp.data:
+                    errors += 1
                     continue
 
                 changes = {}
@@ -221,10 +226,11 @@ async def _sync_all_submissions():
                         pass
 
             except Exception as e:
+                errors += 1
                 logger.warning("Failed to sync submission", submission_id=sub["id"], error=str(e))
 
         logger.info("Opportunity sync completed", synced=synced, total=len(active.data))
-        return {"synced": synced, "total": len(active.data)}
+        return {"success": errors == 0, "errors": errors, "synced": synced, "total": len(active.data)}
 
     except Exception as e:
         logger.error("Submission opportunity sync failed", error=str(e))

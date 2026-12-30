@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     CLAMD_HOST: Optional[str] = None
     CLAMD_PORT: int = 3310
     SCHEDULED_DISCOVERY: bool = False
-    REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_URL: str = ""
     CELERY_BROKER_URL: Optional[str] = None  # Falls back to REDIS_URL
     CELERY_RESULT_BACKEND: Optional[str] = None  # Falls back to REDIS_URL
     
@@ -60,13 +60,6 @@ class Settings(BaseSettings):
     VAULT_ENCRYPTION_KEY: Optional[str] = None  # 32-byte base64 encoded key for Fernet
     AUDIT_SIGNING_KEY: Optional[str] = None  # HMAC secret for audit log signatures
     JWT_SECRET_KEY: Optional[str] = None  # For local JWT validation
-    
-    # ===========================================
-    # OpenManus Configuration
-    # ===========================================
-    OPENMANUS_API_URL: str = "http://localhost:8080"
-    OPENMANUS_API_KEY: Optional[str] = None
-    OPENMANUS_TIMEOUT_SECONDS: int = 300  # 5 minutes for form submission
     
     # ===========================================
     # Application Settings
@@ -114,6 +107,8 @@ class Settings(BaseSettings):
         if self.ENVIRONMENT != "production":
             return self
         missing = []
+        if not self.SUPABASE_URL.startswith("https://"):
+            missing.append("SUPABASE_URL (HTTPS)")
         if not (self.SUPABASE_ANON_KEY or "").strip():
             missing.append("SUPABASE_ANON_KEY")
         if not (self.SUPABASE_SERVICE_ROLE_KEY or "").strip():

@@ -42,7 +42,6 @@ class GeneralSettingsUpdate(BaseModel):
     llm_model: Optional[str] = None
     llm_temperature: Optional[float] = None
     llm_max_tokens: Optional[int] = None
-    openmanus_url: Optional[str] = None
 
 
 # ============================================
@@ -189,13 +188,11 @@ async def test_api_key(
                     "message": "Connected" if resp.status_code == 200 else f"HTTP {resp.status_code}",
                 }
 
-        elif key_name == "OPENMANUS_API_KEY":
-            return {"success": False, "error": "Use reviewed manual handoff"}
 
         return {"success": False, "error": "No test available for this key"}
 
     except Exception as e:
-        return {"success": False, "error": str(e)[:300]}
+        return {"success": False, "error": "Provider unavailable"}
 
 
 # ============================================
@@ -216,7 +213,6 @@ async def get_general_settings(
     try:
         rows = client.table("system_settings").select("key, value").in_("key", [
             "llm_provider", "llm_model", "llm_temperature", "llm_max_tokens",
-            "openmanus_url",
         ]).execute()
         db_settings = {r["key"]: r["value"] for r in (rows.data or [])}
     except Exception:
@@ -234,7 +230,6 @@ async def get_general_settings(
         "llm_model": effective,
         "llm_temperature": float(db_settings.get("llm_temperature", settings.LLM_TEMPERATURE)),
         "llm_max_tokens": int(db_settings.get("llm_max_tokens", settings.LLM_MAX_TOKENS)),
-        "openmanus_url": db_settings.get("openmanus_url", settings.OPENMANUS_API_URL),
         "environment": settings.ENVIRONMENT,
         "debug": settings.DEBUG,
     }
@@ -264,7 +259,6 @@ async def update_general_settings(
         "llm_model": body.llm_model,
         "llm_temperature": str(body.llm_temperature) if body.llm_temperature is not None else None,
         "llm_max_tokens": str(body.llm_max_tokens) if body.llm_max_tokens is not None else None,
-        "openmanus_url": body.openmanus_url,
     }
 
     for key, value in fields.items():

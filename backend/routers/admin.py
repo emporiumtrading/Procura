@@ -222,7 +222,7 @@ async def list_feature_flags(
             "flags": [
                 {"key": "discovery_enabled", "enabled": True, "description": "Enable automated discovery"},
                 {"key": "ai_qualification", "enabled": True, "description": "Enable AI-powered qualification"},
-                {"key": "browser_automation", "enabled": False, "description": "Enable OpenManus automation"},
+                {"key": "browser_automation", "enabled": False, "description": "Manual filing only"},
                 {"key": "autonomy_mode", "enabled": False, "description": "Enable autonomous approvals"},
                 {"key": "email_notifications", "enabled": True, "description": "Send email notifications"},
             ]
@@ -236,6 +236,8 @@ async def update_feature_flag(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Update a feature flag"""
+    if key in {"autonomy_mode", "browser_automation"} and update.enabled:
+        raise HTTPException(409, "Automated approval and filing are disabled")
     try:
         result = await db.client.table("feature_flags").upsert({
             "key": key,

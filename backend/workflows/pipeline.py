@@ -167,20 +167,19 @@ async def _auto_create_submission(opportunity: dict, user_id: Optional[str]) -> 
         portal = "SAM.gov" if opportunity.get("source", "").lower() == "sam" else (opportunity.get("source") or "unknown")
         now = datetime.now(timezone.utc).isoformat()
 
-        sub = db.table("submissions").insert({
+        sub = db.rpc("open_workspace", {"item": {
             "opportunity_id": opp_id,
             "owner_id": owner_id,
             "title": opportunity.get("title", "Auto-draft"),
             "portal": portal,
             "due_date": opportunity.get("due_date", now),
-            "status": "draft",
             "notes": f"Auto-created by pipeline orchestrator (fit={opportunity.get('fit_score', '?')})",
-        }).execute()
+        }}).execute()
 
         if not sub.data:
             return None
 
-        submission_id = sub.data[0]["id"]
+        submission_id = sub.data
 
         # Workspace initialization is part of the submission insert.
         return submission_id

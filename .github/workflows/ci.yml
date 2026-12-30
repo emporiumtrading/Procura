@@ -71,6 +71,11 @@ jobs:
   # ===========================================
   backend-test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     defaults:
       run:
         working-directory: .
@@ -95,6 +100,15 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: test-key
           ENVIRONMENT: test
         run: python -m pytest backend/tests/ -v --tb=short
+
+      - name: Rehearse scheduler messages and worker recovery
+        timeout-minutes: 3
+        env:
+          ENVIRONMENT: test
+          SUPABASE_URL: https://test.supabase.co
+          REDIS_URL: redis://127.0.0.1:6379/14
+          SCHEDULED_DISCOVERY: "true"
+        run: python -m scripts.worker_drill
 
       - name: Check backend files compile
         run: |

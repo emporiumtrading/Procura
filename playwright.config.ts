@@ -2,7 +2,11 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['tests/ui/**/*.test.{ts,tsx}', 'tests/e2e/**/*.spec.ts', 'tests/release/**/*.spec.ts'],
+  testMatch: [
+    'tests/ui/**/*.test.{ts,tsx}',
+    'tests/e2e/**/*.spec.ts',
+    'tests/release/**/*.spec.ts',
+  ],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

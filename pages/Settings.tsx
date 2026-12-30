@@ -34,7 +34,6 @@ interface GeneralSettings {
   llm_model: string;
   llm_temperature: number;
   llm_max_tokens: number;
-  openmanus_url: string;
   environment: string;
   debug: boolean;
 }
@@ -186,7 +185,6 @@ const Settings: React.FC = () => {
         llm_model: general.llm_model,
         llm_temperature: general.llm_temperature,
         llm_max_tokens: general.llm_max_tokens,
-        openmanus_url: general.openmanus_url,
       });
       setGeneralDirty(false);
     } catch {
@@ -217,7 +215,7 @@ const Settings: React.FC = () => {
     automation: {
       label: 'Automation',
       icon: <Bot size={20} />,
-      description: 'Browser automation and submission tools',
+      description: 'Manual filing controls',
     },
   };
 
@@ -604,9 +602,9 @@ const Settings: React.FC = () => {
                         <Bot size={20} className="text-gray-600" />
                       </div>
                       <div>
-                        <h3 className="text-sm font-semibold text-gray-900">Browser Automation</h3>
+                        <h3 className="text-sm font-semibold text-gray-900">Filing mode</h3>
                         <p className="text-xs text-gray-500">
-                          OpenManus / browser-use powered submission engine
+                          Manual package export and independent receipt review
                         </p>
                       </div>
                     </div>
@@ -635,7 +633,7 @@ const Settings: React.FC = () => {
                     </div>
                   ) : (
                     <p className="text-xs text-gray-400 text-center py-4">
-                      Click "Check Status" to verify automation readiness
+                      Check the filing mode before preparing a proposal
                     </p>
                   )}
                 </div>

@@ -95,3 +95,31 @@ def test_library_attachment():
     doc["scan_status"] = "pending"
     with pytest.raises(ValueError):
         build_package(row, download)
+
+
+@pytest.mark.asyncio
+async def test_qualified_notice_and_malformed_provider():
+    from backend.ai.qualification import qualify_opportunity
+    marker = "synthetic-portal-key-123"
+    notice = {"title": "Pilot", "external_ref": "TEST", "credentials": {"password": marker}}
+    with patch("backend.ai.qualification.get_supabase_client", return_value=MagicMock()), \
+         patch("backend.routers.company_profile.get_company_profile", return_value={}), \
+         patch("backend.ai.qualification.get_llm_client") as factory:
+        client = factory.return_value
+        client.analyze_json = AsyncMock(return_value={"fit_score": 87, "effort_score": 32, "urgency_score": 45})
+        assert (await qualify_opportunity(notice))["fit_score"] == 87
+        assert marker not in str(client.analyze_json.call_args)
+        client.analyze_json.return_value = {"fit_score": "not a number"}
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await qualify_opportunity(notice)
+        client.analyze_json.side_effect = TimeoutError()
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await qualify_opportunity(notice)
+
+
+def test_failed_scheduled_task_does_not_refresh():
+    from backend.tasks.celery_app import record_job
+    with patch("redis.from_url") as broker:
+        record_job(sender=NS(name="backend.tasks.discovery.run_discovery_task"), args=["sam"],
+                   state="SUCCESS", retval={"success": False, "status": "partial"})
+        broker.assert_not_called()

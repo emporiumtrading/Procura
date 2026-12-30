@@ -1,6 +1,10 @@
 // Disposable embedded PostgreSQL. No external services or real users.
 const { PGlite } = require('@electric-sql/pglite');
 const { uuid_ossp } = require('@electric-sql/pglite/contrib/uuid_ossp');
+const {execFileSync} = require('node:child_process');
+const fixture = payload => execFileSync(process.env.PYTHON || 'python3',['scripts/filing_fixture.py'],{
+  input:JSON.stringify(payload),encoding:'utf8'
+}).trim();
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const db = new PGlite({extensions: {uuid_ossp}});
@@ -28,58 +32,94 @@ async function main() {
     insert into opportunities(id,external_ref,source,title,agency,posted_date,due_date)
     values('${opp}','TEST','fixture','Title','Test',current_date,current_date+1);
     insert into submissions(id,opportunity_id,owner_id,title,portal,due_date)
-    values('${legacy}','${opp}','${owner}','old','fixture',current_date+1);
+    values('${legacy}','${opp}','${admin}','old','fixture',current_date+1);
   `);
   await exec(read(fs.readFileSync('supabase/release.list','utf8').trim()));
   const asUser = id => exec(`reset role; set test.uid='${id}'; set role authenticated;`);
   const denied = async (sql, pattern) => assert.rejects(db.query(sql),pattern);
   const count = table => scalar('select count(*)::int from '+table);
   await asUser(viewer);
-  await denied("update profiles set role='admin' where id=auth.uid()",/permission denied/);
+  await denied("update profiles set role='admin' where id=auth.uid()",/insufficient_privilege|permission denied/);
   await denied(`select assign_profile_role('${viewer}','admin')`,/insufficient_privilege|permission denied/);
   await exec("update profiles set full_name='Viewer' where id=auth.uid()");
   assert.equal(await count('submissions'),0);
   await asUser(admin);
   await exec(`select assign_profile_role('${viewer}','viewer')`);
   assert.equal(await count('activity_logs'),1);
-  await asUser(owner);
   assert.equal(await count('approval_workflows'),2);
-  await exec(`insert into submissions(opportunity_id,owner_id,title,portal,due_date)
-   values('${opp}','${owner}','fresh','fixture',current_date+1)`);
-  const id=await scalar("select id from submissions where title='fresh'");
+  const open = actor => `select open_workspace('${JSON.stringify({
+    opportunity_id:opp,owner_id:actor,title:'fresh',portal:'fixture',due_date:'2027-01-01'
+  })}')`;
+  await asUser(viewer);
+  await denied(open(owner),/insufficient_privilege|permission denied/);
+  await asUser(owner);
+  const id = await scalar(open(owner));
+  assert.equal(await scalar(open(owner)),id);
+  await exec("reset role; set role service_role");
+  assert.equal(await scalar(open(owner)),id);
   assert.equal(await count('approval_workflows'),4);
   assert.equal(await count('submission_tasks'),10);
   assert.equal(await count('follow_ups'),2);
+  assert.equal(await scalar(`select assigned_to from follow_ups where submission_id='${id}'`),owner);
+  await asUser(owner);
   const review=(v,step)=>`select review_package('${id}',${v},'${step}',null)`;
   await denied(review(1,'finance'),/Invalid review order/);
-  await denied("update submissions set approval_status='complete'",/permission denied/);
+  await denied("update submissions set approval_status='complete'",/insufficient_privilege|permission denied/);
   await exec(review(1,'legal'));
   await exec(`update submissions set proposal_sections='{"cover":{"status":"generated","content":"ok"}}' where id='${id}'`);
   await denied(review(1,'finance'),/insufficient_privilege|permission denied/);
   assert.equal(await scalar(`select approval_status from submissions where id='${id}'`),'pending');
   await exec(review(2,'legal')); await exec(review(2,'finance'));
-  const digest='b'.repeat(64);
-  const prepare=`select (prepare_filing('${id}',2,'${digest}','${owner}')).id`;
-  await denied(prepare,/permission denied/);
+  await exec('reset role; set role service_role');
+  const addFile = `insert into submission_files(submission_id,file_name,file_size,storage_path,
+    scan_status,content_sha256,uploaded_by) values('${id}','fixture.txt',6,
+    'submission-files/${id}/${'b'.repeat(32)}','clean','af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf','${owner}')`;
+  await exec(addFile);
+  await asUser(owner);
+  await denied(review(2,'finance'),/insufficient_privilege|permission denied/);
+  await exec(review(3,'legal')); await exec(review(3,'finance'));
+  const workspace = `select to_jsonb(s) || jsonb_build_object('opportunity',jsonb_build_object('external_ref',o.external_ref),
+    'files',(select jsonb_agg(f) from submission_files f where f.submission_id=s.id))
+    from submissions s join opportunities o on s.opportunity_id=o.id where s.id='${id}'`;
+  const row=await scalar(workspace);
+  const digest=fixture({row});
+
+  const prepare=`select (prepare_filing('${id}',3,'${digest}','${owner}')).id`;
+  await denied(prepare,/insufficient_privilege|permission denied/);
   await exec('reset role; set role service_role');
   const hid=await scalar(prepare);
+  await denied(addFile,/Frozen filing/);
   assert.equal(await scalar(prepare),hid);
   await asUser(owner);
   await denied(`update submissions set notes='edit' where id='${id}'`,/Frozen filing/);
   await exec(`select record_receipt('${hid}','TEST-RECEIPT')`);
   await exec('reset role; set role service_role');
-  const confirm = (actor,ref)=>`select confirm_filing('${hid}','${actor}','${JSON.stringify({
-    submission_ref:ref,portal:'fixture',receipt_id:'TEST-RECEIPT',metadata:{handoff_id:hid,package_sha256:digest}
-  })}','test-signature')`;
-  await denied(confirm(owner,'TEST'),/Independent verification/);
-  await denied(confirm(admin,null),/null value/);
+  const handoff=await scalar(`select to_jsonb(h) from filing_handoffs h where id='${hid}'`);
+  const {event,signature}=JSON.parse(fixture({row,handoff,reviewer:admin}));
+  const confirm=(actor,key)=>`select confirm_filing('${hid}','${actor}','${JSON.stringify(event)}',${key})`;
+  await denied(confirm(owner,"'invalid'"),/Independent verification/);
+  await denied(confirm(admin,'null'),/null value/);
   assert.equal(await scalar(`select state from filing_handoffs where id='${hid}'`),'needs_review');
   assert.equal(await count('audit_logs'),0);
-  await exec(confirm(admin,'TEST'));
-  await denied(confirm(admin,'TEST'),/Independent verification/);
+  await exec(confirm(admin,`'${signature}'`));
+  await denied(confirm(admin,`'${signature}'`),/Independent verification/);
   assert.equal(await count('audit_logs'),1);
   assert.equal(await count('filing_handoffs'),1);
   assert.equal(await scalar(`select status from submissions where id='${id}'`),'submitted');
+  await exec('reset role');
+  const snapshot=await db.dumpDataDir('gzip');
+  const started=Date.now();
+  const restored=await PGlite.create({loadDataDir:snapshot,extensions:{uuid_ossp}});
+  const saved=(await restored.query('select * from audit_logs')).rows;
+  assert.equal(saved.length,1);
+  assert.equal(fixture({saved:saved[0]}),'verified');
+  const recovered=(await restored.query(workspace)).rows[0];
+  const restoredRow=Object.values(recovered)[0];
+  assert.equal(restoredRow.status,'submitted');
+  assert.equal(fixture({row:{...restoredRow,status:'draft'}}),digest);
+  assert.equal((await restored.query('select state from filing_handoffs')).rows[0].state,'confirmed');
+  await restored.close();
+  console.log('Restored embedded PostgreSQL and rechecked one signed receipt and fixture bytes in ms',Date.now()-started);
   console.log('PASS migration, roles, ownership, approvals, stale versions, duplicate preparation, independent receipt, rollback and replay');
 
 }
