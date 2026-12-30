@@ -111,7 +111,10 @@ try {
       assert.equal(result.status(), 201);
       assert.equal((await result.json()).scan_status, 'clean');
       await page.getByText('sample.txt', {exact:true}).waitFor();
+      const metadata = page.waitForResponse(r => r.url() === root + '/api/submissions/' + account.sid);
       await page.reload();
+      const reloaded = await (await metadata).json();
+      assert.equal(reloaded.files[0].content_sha256, createHash('sha256').update(body).digest('hex'));
       const download = page.waitForEvent('download');
       await submit('Download sample.txt');
       const file = await download;

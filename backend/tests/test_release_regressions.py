@@ -265,3 +265,16 @@ def test_private_attachment_access(mode):
                                          "changed":409, "offline":503}[mode]
         if mode in ("foreign", "absent", "pending"):
             service.assert_not_called()
+
+
+def test_workspace_attachment_preserves_digest_on_reload():
+    from backend.models import SubmissionFileResponse
+
+    record = dict(id="fixture", file_name="sample.txt", file_size=5,
+                  storage_path="submission-files/fixture/test", scan_status="clean",
+                  content_sha256=sha(b"hello"), created_at="2026-01-01T00:00:00Z")
+    response = SubmissionFileResponse.model_validate(record).model_dump(mode="json")
+    assert response["content_sha256"] == sha(b"hello")
+    record.pop("content_sha256")
+    record["scan_status"] = "quarantined"
+    assert SubmissionFileResponse.model_validate(record).content_sha256 is None

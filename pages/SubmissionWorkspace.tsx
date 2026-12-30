@@ -872,7 +872,7 @@ const SubmissionWorkspace: React.FC = () => {
                     </span>
                     <button
                       aria-label={`Download ${doc.file_name}`}
-                      disabled={doc.scan_status !== 'clean'}
+                      disabled={doc.scan_status !== 'clean' || !doc.content_sha256}
                       onClick={() => {
                         setError(null);
                         api

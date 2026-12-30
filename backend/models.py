@@ -154,6 +154,7 @@ class SubmissionFileResponse(BaseModel):
     file_size: Optional[int] = None
     file_type: Optional[str] = None
     storage_path: str
+    content_sha256: Optional[str] = None
     scan_status: str
     created_at: datetime
 
