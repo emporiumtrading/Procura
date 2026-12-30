@@ -1,5 +1,7 @@
 """GitHub-hosted integration test. Local users, disposable bucket and synthetic portal only."""
 import concurrent.futures
+import socket
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -86,6 +88,44 @@ def bootstrap():
     return users
 
 
+@contextmanager
+def scanner():
+    proc = subprocess.Popen(["/usr/sbin/clamd", "--config-file="+str(work/"scanner.conf")])
+    try:
+        for _ in range(40):
+            if proc.poll() is not None:
+                raise RuntimeError("Scanner did not start")
+            try:
+                with socket.create_connection(("127.0.0.1",3310),timeout=1) as sock:
+                    sock.sendall(b"zPING\0")
+                    if sock.recv(32).startswith(b"PONG"):
+                        break
+            except OSError:
+                pass
+            time.sleep(.5)
+        else:
+            raise RuntimeError("No scanner readiness acknowledgment")
+        yield
+    finally:
+        stop(proc)
+
+
+def verify_origins(route):
+    allowed = "https://127.0.0.1:8443"
+    with httpx.Client(base_url=allowed, verify=False, timeout=10, trust_env=False) as client:
+        for origin in (allowed, "https://unapproved.invalid"):
+            response = client.options(route, headers={
+                "Origin":origin, "Access-Control-Request-Method":"POST",
+                "Access-Control-Request-Headers":"authorization,content-type"})
+            if origin == allowed:
+                assert response.status_code == 200
+                assert response.headers["access-control-allow-origin"] == allowed
+            else:
+                assert response.status_code == 400
+                assert "access-control-allow-origin" not in response.headers
+    print("PASS release proxy preflight permits configured test origin and declines unrelated origin",flush=True)
+
+
 def exercise(users):
     viewer, officer, admin = [users[name]["token"] for name in ("viewer","officer","admin")]
     uid = users["officer"]["id"]
@@ -115,12 +155,20 @@ def exercise(users):
         return call("GET",path,officer).json()
     assert len(current()["tasks"]) == 5
     assert call("GET","/api/submissions",officer).json()["total"] == 1
-    call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
-         expected=(422,))
+    # No daemon is running yet. A clean-looking upload must leave no metadata or object.
+    call("POST",path+"/files",officer,files={"file":("offline.txt",b"offline","text/plain")},
+         expected=(503,))
     assert not current()["files"]
-    sample = b"Synthetic proposal exhibit"
-    wait_route(True)
-    browser_check(users["officer"], sid)
+    assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
+    print("PASS absent scanner blocks upload before metadata and object writes",flush=True)
+    with scanner():
+        call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
+             expected=(422,))
+        assert not current()["files"]
+        sample = b"Synthetic proposal exhibit"
+        wait_route(True)
+        verify_origins(path+"/files")
+        browser_check(users["officer"], sid)
     record, = call("GET","/rest/v1/submission_files?submission_id=eq."+sid,service).json()
     route = path+"/files/"+record["id"]
     call("GET",route,viewer,expected=(403,))
@@ -144,6 +192,7 @@ def exercise(users):
     call("PUT","/api/settings/general",admin,json=dict(config,llm_model="invalid-model"),expected=(422,))
     effective = call("GET","/api/settings/general",admin).json()
     assert all(effective[k] == v for k,v in config.items())
+    browser_check(users["admin"], model=config["llm_model"])
     asyncio.run(rehearse(oid, sid, users["officer"]))
     version = current()["package_version"]
     call("POST",path+f"/approve?step=legal&version={version}",officer)
@@ -200,9 +249,9 @@ uwsgi_temp_path {work}/uwsgi;
     return subprocess.Popen(["/usr/sbin/nginx", "-c", str(conf), "-g", "daemon off;"])
 
 
-def browser_check(account, sid=None):
+def browser_check(account, sid=None, model=None):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
-        "email":account["email"],"password":account["password"],"sid":sid}),text=True,check=True)
+        "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
 
 
 def wait_route(ready):

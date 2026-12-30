@@ -52,6 +52,26 @@ try {
     await waitForSession(true);
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
+    if (account.model) {
+      await page.goto(root + '/#/settings');
+      await submit('General');
+      const model = page.getByLabel('Proposal model');
+      assert.equal(await model.inputValue(), account.model);
+      await model.fill('invalid-model');
+      await submit('Save Changes');
+      await page.getByText(/Settings save unconfirmed/).waitFor();
+      assert.equal(await model.inputValue(), 'invalid-model');
+      await model.fill('');
+      await submit('Save Changes');
+      await page.getByRole('button', {name:'Save Changes'}).waitFor({state:'hidden'});
+      assert.equal(await model.inputValue(), account.model);
+      await page.reload();
+      await submit('General');
+      assert.equal(await model.inputValue(), account.model);
+      assert.deepEqual(errors, []);
+      stdout.write('PASS admin settings rejected invalid model, retained edits and reloaded effective default\n');
+      return;
+    }
     if (account.sid) {
       await page.goto(root + '/#/workspace/' + account.sid);
       await page.getByText('No documents uploaded yet.').waitFor();
@@ -84,7 +104,7 @@ try {
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
   await login(account.password);
-  if (!account.sid) {
+  if (!account.sid && !account.model) {
     stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
     await page.getByText('Forgot password?').click();
     await email();

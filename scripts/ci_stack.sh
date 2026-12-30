@@ -36,14 +36,6 @@ DatabaseDirectory $work/definitions
 Foreground true
 StreamMaxLength 55M
 EOF
-/usr/sbin/clamd --config-file="$work/scanner.conf" &
-clam=$!
-trap 'kill "$clam" 2>/dev/null || true' EXIT
-for i in {1..20}; do
-  if nc -z 127.0.0.1 3310; then break; fi
-  sleep 1
-done
-nc -z 127.0.0.1 3310
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" \
   -days 1 -subj /CN=127.0.0.1 2>/dev/null
 export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
@@ -54,7 +46,7 @@ chmod 644 "$work/haproxy.cfg"
 router_image="$(awk '/image: haproxy:/ {print $2}' docker-compose.yml)"
 docker run --detach --name procura-ci-router --network host \
   -v "$work/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$router_image"
-trap 'docker rm -f procura-ci-router >/dev/null; kill "$clam" 2>/dev/null || true' EXIT
+trap 'docker rm -f procura-ci-router >/dev/null || true' EXIT
 sleep 1
 if [ "$(docker inspect -f '{{.State.Running}}' procura-ci-router)" != true ]; then
   docker logs procura-ci-router

@@ -3,7 +3,7 @@ LLM Client
 Provider-swappable LLM client supporting Anthropic, OpenAI, and Google.
 Resolves API keys dynamically from the Settings UI (DB) with env-var fallback.
 """
-import hashlib
+import asyncio
 import json
 import os
 from typing import Optional, Dict, Any
@@ -56,7 +56,7 @@ class LLMClient:
                 if not api_key:
                     logger.warning("Anthropic API key not configured")
                     return
-                self._client = anthropic.Anthropic(api_key=api_key)
+                self._client = anthropic.Anthropic(api_key=api_key, timeout=20, max_retries=0)
             except ImportError:
                 logger.warning("Anthropic package not installed")
 
@@ -67,7 +67,7 @@ class LLMClient:
                 if not api_key:
                     logger.warning("OpenAI API key not configured")
                     return
-                self._client = openai.OpenAI(api_key=api_key)
+                self._client = openai.OpenAI(api_key=api_key, timeout=20, max_retries=0)
             except ImportError:
                 logger.warning("OpenAI package not installed")
 
@@ -85,12 +85,11 @@ class LLMClient:
             except Exception as e:
                 logger.warning("Gemini initialization failed", kind=type(e).__name__)
 
-    def _get_prompt_hash(self, prompt: str) -> str:
-        """Generate hash for caching"""
-        return hashlib.sha256(prompt.encode()).hexdigest()
-
     async def complete(self, prompt: str, max_tokens: int = None) -> str:
-        """Generate completion from the LLM"""
+        # Provider clients are synchronous. Keep the API event loop available for health checks.
+        return await asyncio.to_thread(self._complete, prompt, max_tokens)
+
+    def _complete(self, prompt, max_tokens):
         max_tokens = max_tokens or self.max_tokens
 
         try:
@@ -157,7 +156,6 @@ class LLMClient:
             raise ValueError("LLM did not return valid JSON")
 
 
-# Lazy singleton - creates a fresh client each time to pick up config changes
 def get_llm_client(provider: Optional[str] = None) -> LLMClient:
     """Get an LLM client with the latest settings."""
     return LLMClient(provider=provider)

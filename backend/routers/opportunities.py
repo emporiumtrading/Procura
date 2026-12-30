@@ -511,13 +511,13 @@ async def qualify_opportunity(
         
         opportunity = opp_response.data
         
-        # Check cache unless force refresh
-        if not force_refresh and opportunity.get("fit_score") is not None:
-            return opportunity
-        
+        # Only the scoring engine can verify the current prompt, date and model.
         from ..ai.qualification import qualify_opportunity as ai_qualify
 
-        analysis = await ai_qualify(opportunity, force_refresh=force_refresh)
+        try:
+            analysis = await ai_qualify(opportunity, force_refresh=force_refresh)
+        except RuntimeError:
+            raise HTTPException(503, "Qualification unavailable. Previous scores preserved.") from None
         scores = {
             "fit_score": analysis.get("fit_score"),
             "effort_score": analysis.get("effort_score"),
@@ -528,7 +528,9 @@ async def qualify_opportunity(
         # Update opportunity with scores
         response = supabase.table("opportunities").update(scores).eq("id", opportunity_id).execute()
         
-        logger.info("Opportunity qualified", id=opportunity_id, scores=scores)
+        if not response.data:
+            raise HTTPException(503, "Qualification write unconfirmed. Reload the opportunity.")
+        logger.info("Opportunity qualified", id=opportunity_id)
         return response.data[0]
         
     except HTTPException:

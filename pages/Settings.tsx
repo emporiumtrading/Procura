@@ -94,6 +94,7 @@ const Settings: React.FC = () => {
         setError('Unable to load model settings.');
       } else {
         setGeneral(response.data);
+        setGeneralDirty(false);
       }
     } catch {
       setError('Unable to load model settings.');
@@ -372,6 +373,7 @@ const Settings: React.FC = () => {
           </div>
         </div>
         <button
+          disabled={savingGeneral}
           onClick={() => {
             loadAPIKeys();
             loadGeneral();
@@ -530,6 +532,7 @@ const Settings: React.FC = () => {
                         Provider
                       </label>
                       <select
+                        disabled={savingGeneral}
                         value={general.llm_provider}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_provider: e.target.value, llm_model: '' });
@@ -548,6 +551,9 @@ const Settings: React.FC = () => {
                       </label>
                       <input
                         type="text"
+                        aria-label="Proposal model"
+                        placeholder="Use provider default"
+                        disabled={savingGeneral}
                         value={general.llm_model}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_model: e.target.value });
@@ -568,6 +574,7 @@ const Settings: React.FC = () => {
                         min="0"
                         max="1"
                         step="0.1"
+                        disabled={savingGeneral}
                         value={general.llm_temperature}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_temperature: parseFloat(e.target.value) });
@@ -586,6 +593,7 @@ const Settings: React.FC = () => {
                       </label>
                       <input
                         type="number"
+                        disabled={savingGeneral}
                         value={general.llm_max_tokens}
                         onChange={(e) => {
                           setGeneral({
