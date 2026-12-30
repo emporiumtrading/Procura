@@ -59,6 +59,15 @@ try {
     await waitForSession(true);
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
+    if (account.libraryOnly) {
+      await page.goto(root + '/#/documents');
+      await page.getByRole('heading', {name:'Synthetic qualifications'}).waitFor();
+      assert.equal(await page.getByRole('button', {name:'Upload Document'}).count(), 0);
+      assert.equal(await page.getByRole('button', {name:/^Archive /}).count(), 0);
+      assert.deepEqual(errors, []);
+      stdout.write('PASS viewer sees library metadata without upload or archive controls\n');
+      return;
+    }
     if (account.model) {
       await page.goto(root + '/#/settings');
       await submit('General');
@@ -120,7 +129,7 @@ try {
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
   await login(account.password);
-  if (!account.sid && !account.model) {
+  if (!account.sid && !account.model && !account.libraryOnly) {
     stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
     await page.getByText('Forgot password?').click();
     await email();

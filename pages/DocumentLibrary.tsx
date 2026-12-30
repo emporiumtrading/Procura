@@ -11,6 +11,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import api from '../lib/api';
+import { useAuth } from '../lib/AuthContext';
 
 const CATEGORIES = [
   { value: '', label: 'All Categories' },
@@ -29,6 +30,9 @@ const CATEGORIES = [
 ];
 
 const DocumentLibrary = () => {
+  const { user, role } = useAuth();
+  const canUpload = role === 'admin' || role === 'contract_officer';
+  const canArchive = (owner: string) => role === 'admin' || (canUpload && user?.id === owner);
   const [documents, setDocuments] = useState<any[]>([]);
   const safeDocuments = Array.isArray(documents) ? documents : [];
   const [total, setTotal] = useState(0);
@@ -151,12 +155,14 @@ const DocumentLibrary = () => {
           >
             <RefreshCw size={14} /> Refresh
           </button>
-          <button
-            onClick={() => setShowUpload(true)}
-            className="flex items-center gap-1.5 px-4 py-2 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800"
-          >
-            <Upload size={14} /> Upload Document
-          </button>
+          {canUpload && (
+            <button
+              onClick={() => setShowUpload(true)}
+              className="flex items-center gap-1.5 px-4 py-2 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800"
+            >
+              <Upload size={14} /> Upload Document
+            </button>
+          )}
         </div>
       </div>
 
@@ -199,7 +205,7 @@ const DocumentLibrary = () => {
       )}
 
       {/* Upload Modal */}
-      {showUpload && (
+      {canUpload && showUpload && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 w-full max-w-lg space-y-4">
             <h2 className="text-lg font-semibold text-gray-900">Upload Document</h2>
@@ -294,7 +300,7 @@ const DocumentLibrary = () => {
         <div className="text-center py-20">
           <Folder size={48} className="mx-auto text-gray-300 mb-4" />
           <p className="text-gray-500 text-sm">
-            No documents yet. Upload your first reusable document.
+            No documents yet.{canUpload && ' Upload your first reusable document.'}
           </p>
         </div>
       ) : (
@@ -314,13 +320,15 @@ const DocumentLibrary = () => {
                     <p className="text-xs text-gray-400">{doc.file_name}</p>
                   </div>
                 </div>
-                <button
-                  aria-label={`Archive ${doc.name}`}
-                  onClick={() => handleArchive(doc.id)}
-                  className="text-gray-500 hover:text-gray-900 p-1"
-                >
-                  <Archive size={14} />
-                </button>
+                {canArchive(doc.uploaded_by) && (
+                  <button
+                    aria-label={`Archive ${doc.name}`}
+                    onClick={() => handleArchive(doc.id)}
+                    className="text-gray-500 hover:text-gray-900 p-1"
+                  >
+                    <Archive size={14} />
+                  </button>
+                )}
               </div>
 
               {doc.description && (

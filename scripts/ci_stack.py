@@ -192,6 +192,7 @@ def exercise(users):
         wait_route(True)
         verify_origins(path+"/files")
         browser_check(users["officer"], sid)
+        browser_check(users["viewer"], library_only=True)
         library_check(sid, officer, viewer)
     record, = call("GET","/rest/v1/submission_files?submission_id=eq."+sid,service).json()
     route = path+"/files/"+record["id"]
@@ -250,8 +251,9 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def browser_check(account, sid=None, model=None):
+def browser_check(account, sid=None, model=None, library_only=False):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
+        "libraryOnly":library_only,
         "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
 
 
