@@ -14,3 +14,4 @@ uploads/
 **/.env*
 backend/
 work/
+previous-api/

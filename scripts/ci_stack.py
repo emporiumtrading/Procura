@@ -1,6 +1,7 @@
 """GitHub-hosted integration test. Local users, disposable bucket and synthetic portal only."""
 import concurrent.futures
 import socket
+import ssl
 from contextlib import contextmanager
 import hashlib
 import io
@@ -18,6 +19,7 @@ import httpx
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     raise SystemExit("Use the isolated CI stack")
 work = Path(os.environ["RUNNER_TEMP"]) / "procura_ci"
+tls = ssl.create_default_context(cafile=str(work / "issuer.crt"))
 stack = json.loads((work / "stack.json").read_text())
 local = "http://127.0.0.1:54321"
 assert stack["API_URL"] == local
@@ -26,7 +28,7 @@ anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
                   ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", AUDIT_SIGNING_KEY=secrets.token_hex(32),
-                  PROCURA_ALLOWED_ORIGINS="https://127.0.0.1:8443", DEBUG="false")
+                  PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
 
 
@@ -111,8 +113,8 @@ def scanner():
 
 
 def verify_origins(route):
-    allowed = "https://127.0.0.1:8443"
-    with httpx.Client(base_url=allowed, verify=False, timeout=10, trust_env=False) as client:
+    allowed = "https://localhost:8443"
+    with httpx.Client(base_url=allowed, verify=tls, timeout=10, trust_env=False) as client:
         for origin in (allowed, "https://unapproved.invalid"):
             response = client.options(route, headers={
                 "Origin":origin, "Access-Control-Request-Method":"POST",
@@ -224,31 +226,6 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def start_proxy():
-    server = Path("nginx.conf").read_text().replace("http://router:8080", "http://127.0.0.1:18080")
-    server = server.replace("/usr/share/nginx/html", str(Path("dist").resolve()))
-    server = server.replace("listen 80;", f"""listen 127.0.0.1:8443 ssl;
-    ssl_certificate {work}/cert.pem;
-    ssl_certificate_key {work}/key.pem;
-    location /auth/v1/ {{ proxy_pass http://127.0.0.1:54321; }}""")
-    conf = work / "nginx.conf"
-    conf.write_text(f"""pid {work}/nginx.pid;
-error_log stderr;
-events {{}}
-http {{
-include /etc/nginx/mime.types;
-access_log off;
-client_body_temp_path {work}/body;
-proxy_temp_path {work}/proxy;
-fastcgi_temp_path {work}/fastcgi;
-scgi_temp_path {work}/scgi;
-uwsgi_temp_path {work}/uwsgi;
-{server}
-}}
-""")
-    return subprocess.Popen(["/usr/sbin/nginx", "-c", str(conf), "-g", "daemon off;"])
-
-
 def browser_check(account, sid=None, model=None):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
         "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
@@ -256,7 +233,7 @@ def browser_check(account, sid=None, model=None):
 
 def wait_route(ready):
     # An unauthenticated request reaches FastAPI only while the server is in rotation.
-    with httpx.Client(base_url="https://127.0.0.1:8443", trust_env=False, verify=False, timeout=10) as client:
+    with httpx.Client(base_url="https://localhost:8443", trust_env=False, verify=tls, timeout=10) as client:
         for _ in range(40):
             try:
                 response = client.get("/api/submissions")
@@ -428,8 +405,12 @@ def main():
 
 
 if __name__ == "__main__":
-    proxy = start_proxy()
     try:
-        main()
-    finally:
-        stop(proxy)
+        httpx.get("https://127.0.0.1:8443/", verify=tls, timeout=5, trust_env=False)
+    except httpx.ConnectError as exc:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(exc):
+            raise
+    else:
+        raise AssertionError("Wrong certificate hostname accepted")
+    print("PASS frontend container with test issuer and incorrect hostname rejection",flush=True)
+    main()

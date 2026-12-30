@@ -9,12 +9,15 @@ import { env, stdout } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
-const root = 'https://127.0.0.1:8443';
+const root = 'https://localhost:8443';
 const account = JSON.parse(readFileSync(0, 'utf8'));
 const {fetch} = globalThis;
-const browser = await chromium.launch();
+assert.ok(env.PROCURA_BROWSER_HOME);
+const browser = await chromium.launch({
+  env: { HOME: env.PROCURA_BROWSER_HOME, PATH: env.PATH, LANG: 'C.UTF-8' },
+});
 try {
-  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on('console', (msg) => {
@@ -43,7 +46,11 @@ try {
   const submit = name => page.getByRole('button', {name, exact:true}).click();
   const email = () => page.getByPlaceholder('Email address').fill(account.email);
   const login = async (password) => {
-    await page.goto(root);
+    const response = await page.goto(root);
+    const security = await response.securityDetails();
+    assert.equal(security?.subjectName, 'localhost');
+    assert.equal(security?.issuer, 'Procura isolated CI');
+    assert.ok(response.headers()['content-security-policy']?.includes("connect-src 'self'"));
     await email();
     await page.getByPlaceholder('Password', {exact:true}).fill(password);
     await submit('Sign In');
