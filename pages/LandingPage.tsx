@@ -157,7 +157,7 @@ const LandingPage: React.FC = () => {
               <div key={i} className={`h-8 w-8 rounded-full ${color} border-2 border-[#121212]`} />
             ))}
           </div>
-          <p className="text-sm text-gray-400">Trusted by 500+ government contractors</p>
+          <p className="text-sm text-gray-400">Single-organization pilot</p>
         </div>
       </div>
 
@@ -173,7 +173,7 @@ const LandingPage: React.FC = () => {
             </h1>
             <p className="text-gray-500">
               {mode === 'login' && 'Enter your credentials to access your account'}
-              {mode === 'signup' && 'Start your 14-day free trial'}
+              {mode === 'signup' && 'Approved pilot participants only'}
               {mode === 'forgot' && "We'll send you a reset link"}
             </p>
           </div>
@@ -206,7 +206,7 @@ const LandingPage: React.FC = () => {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@company.com"
+                    placeholder="Email address"
                     className="w-full pl-11 pr-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent transition-all"
                     required
                   />
@@ -223,12 +223,13 @@ const LandingPage: React.FC = () => {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder="Password"
                     className="w-full pl-11 pr-12 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent transition-all"
                     required
                   />
                   <button
                     type="button"
+                    aria-label="Toggle password visibility"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                   >
@@ -289,7 +290,7 @@ const LandingPage: React.FC = () => {
                   type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="John Smith"
+                  placeholder="Full name"
                   className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent transition-all"
                   required
                 />
@@ -305,7 +306,7 @@ const LandingPage: React.FC = () => {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@company.com"
+                    placeholder="Email address"
                     className="w-full pl-11 pr-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent transition-all"
                     required
                   />
@@ -374,7 +375,7 @@ const LandingPage: React.FC = () => {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@company.com"
+                    placeholder="Email address"
                     className="w-full pl-11 pr-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent transition-all"
                     required
                   />

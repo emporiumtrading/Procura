@@ -1,3 +1,1 @@
-"""Automation Package"""
-from .openmanus_client import OpenManusClient
-from .submission_engine import execute_submission
+"""Manual handoff only. No portal credentials or browser agent in this process."""

@@ -1,10 +1,5 @@
 export type OpportunityStatus =
-  | 'new'
-  | 'reviewing'
-  | 'qualified'
-  | 'disqualified'
-  | 'submitted'
-  | string;
+  'new' | 'reviewing' | 'qualified' | 'disqualified' | 'submitted' | string;
 
 export type OpportunityRecord = {
   id: string;
@@ -24,7 +19,7 @@ export type OpportunityRecord = {
   status?: OpportunityStatus | null;
   disqualified_reason?: string | null;
   ai_summary?: string | null;
-  raw_data?: any;
+  raw_data?: unknown;
   updated_at?: string | null;
 };
 
@@ -43,10 +38,10 @@ export type OpportunityContractMeta = {
   dueDateAssumed: string | null;
 };
 
-export const isRecord = (value: unknown): value is Record<string, any> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-export const coerceRawData = (rawData: unknown): Record<string, any> => {
+export const coerceRawData = (rawData: unknown): Record<string, unknown> => {
   if (isRecord(rawData)) return rawData;
   if (typeof rawData === 'string') {
     try {
@@ -121,7 +116,7 @@ export const extractLinks = (opp: OpportunityRecord): OpportunityLinks => {
 
   // SAM.gov API returns `uiLink` with direct notice URLs
   // Also check for noticeId to construct direct link
-  let samUrl: string | null =
+  let samUrl: unknown =
     raw.uiLink || raw.ui_link || raw.sam_url || raw.samUrl || raw.sam_link || raw.url || null;
 
   // If no direct URL found but we have a noticeId, construct one

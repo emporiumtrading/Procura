@@ -51,7 +51,7 @@ const AuditVault = () => {
       setIsLoading(false);
       return;
     }
-    const data = response.data?.data ?? [];
+    const data = Array.isArray(response.data) ? response.data : [];
     const mapped = data.map((log: Record<string, unknown>) => ({
       id: String(log.id ?? ''),
       submissionId: String(log.submission_ref ?? log.submission_id ?? 'N/A'),
@@ -83,7 +83,8 @@ const AuditVault = () => {
     setIsExporting(true);
     try {
       const response = await api.exportAuditLogs();
-      const exportData = response.data?.data ?? filteredLogs;
+      if (response.error || !Array.isArray(response.data)) throw new Error('Export unavailable');
+      const exportData = response.data;
       const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -92,13 +93,7 @@ const AuditVault = () => {
       link.click();
       URL.revokeObjectURL(url);
     } catch {
-      const blob = new Blob([JSON.stringify(filteredLogs, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `audit_logs_${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      setError('The audit export could not be verified. No file was saved.');
     } finally {
       setIsExporting(false);
     }
@@ -108,22 +103,12 @@ const AuditVault = () => {
     setVerifyingId(log.id);
     try {
       const response = await api.verifyAuditLog(log.id);
-      if (response.data) {
-        setVerifyResults((prev) => ({
-          ...prev,
-          [log.id]: {
-            valid: response.data.valid ?? response.data.verified ?? false,
-            message:
-              response.data.message ??
-              (response.data.valid ? 'Integrity verified' : 'Verification failed'),
-          },
-        }));
-      } else {
-        setVerifyResults((prev) => ({
-          ...prev,
-          [log.id]: { valid: false, message: response.error || 'Verification request failed' },
-        }));
-      }
+      const valid = !response.error && response.data?.success === true;
+      const message =
+        response.error ||
+        response.data?.message ||
+        (valid ? 'Integrity verified' : 'Verification failed');
+      setVerifyResults((prev) => ({ ...prev, [log.id]: { valid, message } }));
     } catch {
       setVerifyResults((prev) => ({
         ...prev,

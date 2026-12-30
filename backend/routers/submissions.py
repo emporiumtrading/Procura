@@ -5,10 +5,14 @@ CRUD operations for proposal submissions and workflow management.
 Gap fixes applied:
 - Sequential task unlock (tasks 3-5 unlock when prerequisites complete)
 - Sequential approval enforcement (legal must be approved before finance)
-- File scan stub (marks scan_status, extensible for real AV)
+- Independent file scanning before private storage
 - Opportunity update propagation (sync deadline/status changes)
 """
-import os
+from fastapi import Response
+from ..database import get_supabase_client
+from ..security.audit import sign_audit_log
+from ..security.uploads import store_private
+from ..automation.submission_engine import build_package, receipt_event, verified_attachment
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,8 +102,8 @@ async def _unlock_dependent_tasks(submission_id: str, supabase: Client):
 
 def _scan_file(file_content: bytes, file_name: str, file_type: str) -> str:
     """
-    Basic file safety check. Returns scan_status: 'clean' or 'rejected'.
-    Checks MIME type allowlist and file size. Extensible for real AV integration.
+    Basic file safety check. Reject invalid headers before independent scanning.
+    Checks MIME type allowlist and file size.
     """
     if file_type not in ALLOWED_MIME_TYPES:
         logger.warning("File rejected: disallowed MIME type", file_name=file_name, file_type=file_type)
@@ -122,7 +126,7 @@ def _scan_file(file_content: bytes, file_name: str, file_type: str) -> str:
             logger.warning("File rejected: executable signature", file_name=file_name)
             return "rejected"
 
-    return "clean"
+    return "pending"
 
 
 # ===========================================
@@ -309,7 +313,7 @@ async def get_submission(
     """Get a single submission with all related data"""
     try:
         response = supabase.table("submissions").select(
-            "*, opportunity:opportunities(*), owner:profiles(*), files:submission_files(*), tasks:submission_tasks(*)"
+            "*, opportunity:opportunities(*), owner:profiles(*), files:submission_files(*), tasks:submission_tasks(*), handoffs:filing_handoffs(*)"
         ).eq("id", submission_id).single().execute()
 
         if not response.data:
@@ -340,7 +344,7 @@ async def get_submission(
 async def create_submission(
     submission: SubmissionCreate,
     supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(get_current_user)
+    user: dict = Depends(require_officer)
 ):
     """Create a new submission workspace with default tasks and approval workflow"""
     try:
@@ -351,46 +355,13 @@ async def create_submission(
                 detail="Opportunity not found"
             )
 
-        submission_data = submission.model_dump()
+        submission_data = submission.model_dump(mode="json")
         submission_data["owner_id"] = user["id"]
         submission_data["title"] = submission.title or opp.data["title"]
 
-        response = supabase.table("submissions").insert(submission_data).execute()
-        submission_id = response.data[0]["id"]
+        submission_id = supabase.rpc("open_workspace", {"item": submission_data}).execute().data
 
-        # Create default tasks (first 2 unlocked, rest locked until prerequisites met)
-        default_tasks = [
-            {"submission_id": submission_id, "title": "Complete Checklist", "subtitle": "Review and complete all required fields"},
-            {"submission_id": submission_id, "title": "Upload Documents", "subtitle": "Attach all required documents"},
-            {"submission_id": submission_id, "title": "Legal Review", "subtitle": "Obtain legal department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Finance Review", "subtitle": "Obtain finance department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Final Review", "subtitle": "Complete final review before submission", "locked": True},
-        ]
-        supabase.table("submission_tasks").insert(default_tasks).execute()
-
-        # Create sequential approval workflow
-        approval_steps = [
-            {"submission_id": submission_id, "step_name": "legal", "step_order": 1, "approver_role": "contract_officer"},
-            {"submission_id": submission_id, "step_name": "finance", "step_order": 2, "approver_role": "contract_officer"},
-        ]
-        supabase.table("approval_workflows").insert(approval_steps).execute()
-
-        # Auto-create a follow-up tracker for this submission
-        try:
-            from datetime import timedelta
-            supabase.table("follow_ups").insert({
-                "submission_id": submission_id,
-                "opportunity_id": submission.opportunity_id,
-                "status": "pending",
-                "check_type": "status_check",
-                "next_check_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-                "check_interval_hours": 24,
-                "assigned_to": user["id"],
-                "auto_check": True,
-            }).execute()
-        except Exception:
-            pass  # follow_ups table may not exist yet
-
+        # The database trigger seeds both manual and automatic drafts atomically.
         logger.info("Submission created", id=submission_id, opportunity_id=submission.opportunity_id)
 
         return await get_submission(submission_id, supabase, user)
@@ -444,209 +415,110 @@ async def update_submission(
 # ===========================================
 
 @router.post("/{submission_id}/approve", response_model=BaseResponse)
-async def approve_submission(
-    submission_id: str,
-    step: str,
-    notes: Optional[str] = None,
-    supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(require_officer)
-):
-    """
-    Approve a submission step. Enforces sequential order:
-    legal (order=1) must be approved before finance (order=2).
-    """
-    try:
-        # Get all workflow steps for this submission
-        workflows = (
-            supabase.table("approval_workflows")
-            .select("*")
-            .eq("submission_id", submission_id)
-            .order("step_order")
-            .execute()
-        )
-
-        if not workflows.data:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No approval workflow found")
-
-        # Find the target step
-        target_step = None
-        for w in workflows.data:
-            if w["step_name"] == step:
-                target_step = w
-                break
-
-        if not target_step:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown approval step: {step}")
-
-        if target_step["status"] == "approved":
-            return BaseResponse(success=True, message=f"Step '{step}' is already approved")
-
-        # Enforce sequential order: all prior steps must be approved
-        for w in workflows.data:
-            if w["step_order"] < target_step["step_order"] and w["status"] != "approved":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Cannot approve '{step}': prior step '{w['step_name']}' must be approved first"
-                )
-
-        # Approve the step
-        supabase.table("approval_workflows").update({
-            "status": "approved",
-            "approver_id": user["id"],
-            "approved_at": datetime.now(timezone.utc).isoformat(),
-            "notes": notes
-        }).eq("submission_id", submission_id).eq("step_name", step).execute()
-
-        # Check if all steps are now approved
-        all_approved = all(
-            w["status"] == "approved" or w["step_name"] == step
-            for w in workflows.data
-        )
-
-        new_status = "complete" if all_approved else f"{step}_approved"
-        supabase.table("submissions").update({
-            "approval_status": new_status
-        }).eq("id", submission_id).execute()
-
-        logger.info("Submission approved", id=submission_id, step=step, approver=user["id"])
-
-        return BaseResponse(success=True, message=f"Approved step: {step}")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to approve", id=submission_id, error=str(e))
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to approve submission"
-        )
+async def approve_submission(submission_id: str, step: str, version: int, notes: Optional[str] = None,
+                             supabase: Client = Depends(get_request_supabase),
+                             user: dict = Depends(require_officer)):
+    if step not in ("legal", "finance"):
+        raise HTTPException(422, "Choose a review step")
+    return _review(supabase, submission_id, version, step, notes)
 
 
 @router.post("/{submission_id}/reject", response_model=BaseResponse)
-async def reject_submission(
-    submission_id: str,
-    reason: str,
-    supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(require_officer)
-):
-    """Reject a submission"""
+async def reject_submission(submission_id: str, version: int, reason: str,
+                            supabase: Client = Depends(get_request_supabase),
+                            user: dict = Depends(require_officer)):
+    return _review(supabase, submission_id, version, "reject", reason)
+
+
+def _review(db, sid, version, step, text):
     try:
-        # Verify submission exists
-        existing = supabase.table("submissions").select("id, owner_id").eq("id", submission_id).single().execute()
-        if not existing.data:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
-
-        supabase.table("submissions").update({
-            "status": "rejected",
-            "approval_status": "rejected",
-            "notes": reason
-        }).eq("id", submission_id).execute()
-
-        logger.info("Submission rejected", id=submission_id, reason=reason, by=user["id"])
-
-        return BaseResponse(success=True, message="Submission rejected")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to reject", id=submission_id, error=str(e))
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to reject submission"
-        )
+        db.rpc("review_package", {"sid": sid, "version_seen": version, "decision": step,
+                                  "comment_text": text}).execute()
+    except Exception:
+        raise HTTPException(409, "Review blocked. Refresh the package and check approval order.") from None
+    return BaseResponse(success=True)
 
 
-# ===========================================
-# Finalize & Submit
-# ===========================================
-
-@router.post("/{submission_id}/finalize", response_model=SubmissionExecuteResponse)
-async def finalize_submission(
-    submission_id: str,
-    dry_run: bool = False,
-    supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(require_officer)
-):
-    """Finalize and execute submission via browser-use automation"""
+def _package(db, sid):
     try:
-        submission = supabase.table("submissions").select("*").eq("id", submission_id).single().execute()
-        if not submission.data:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
+        row = db.table("submissions").select(
+            "*, opportunity:opportunities(external_ref), files:submission_files(*), links:submission_document_links(document:document_library(*))"
+        ).eq("id", sid).single().execute().data
+        def download(path):
+            bucket, key = path.split("/", 1)
+            return get_supabase_client().storage.from_(bucket).download(key)
+        data, digest = build_package(row, download)
+        return row, data, digest
+    except Exception:
+        raise HTTPException(409, "Check approvals, sections and scanned files. No filing was sent.") from None
 
-        if submission.data["approval_status"] != "complete":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Submission must be fully approved before finalizing"
-            )
 
-        run = supabase.table("submission_runs").insert({
-            "submission_id": submission_id,
-            "status": "pending",
-            "triggered_by": user["id"]
+@router.post("/{submission_id}/finalize")
+async def finalize_submission(submission_id: str, dry_run: bool = False,
+                              supabase: Client = Depends(get_request_supabase),
+                              user: dict = Depends(require_officer)):
+    row, _, digest = _package(supabase, submission_id)
+    if dry_run:
+        return {"success": True, "status": "simulated", "package_sha256": digest}
+    try:
+        result = get_supabase_client().rpc("prepare_filing", {
+            "sid": submission_id, "version_seen": row["package_version"],
+            "digest": digest, "actor": user["id"]
+        }).execute().data
+        handoff = result[0] if isinstance(result, list) else result
+        return {"success": True, "status": handoff["state"], "run_id": handoff["id"]}
+    except Exception:
+        raise HTTPException(409, "Refresh and reconcile existing runs. No portal request was sent.") from None
+
+
+@router.get("/{submission_id}/package")
+async def download_package(submission_id: str, supabase: Client = Depends(get_request_supabase),
+                           user: dict = Depends(require_officer)):
+    row, data, digest = _package(supabase, submission_id)
+    handoffs = supabase.table("filing_handoffs").select("id").eq("submission_id", submission_id).eq(
+        "package_version", row["package_version"]).eq("package_sha256", digest).eq(
+        "prepared_by", user["id"]).eq("state", "prepared").execute().data
+    if not handoffs:
+        raise HTTPException(409, "Only the preparer can download a pending package")
+    return Response(data, media_type="application/zip", headers={
+        "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="proposal.zip"'})
+
+
+class Receipt(BaseModel):
+    reference: str
+    handoff_id: uuid.UUID
+    package_sha256: str
+
+
+@router.post("/{submission_id}/receipt")
+async def report_receipt(submission_id: str, payload: Receipt, verify: bool = False,
+                         supabase: Client = Depends(get_request_supabase),
+                         user: dict = Depends(require_officer)):
+    if verify and user["role"] != "admin":
+        raise HTTPException(403, "A separate administrator must verify the portal receipt")
+    try:
+        handoff = supabase.table("filing_handoffs").select("*").eq(
+            "submission_id", submission_id).eq("id", str(payload.handoff_id)).single().execute().data
+        reference = payload.reference.strip()
+        if handoff["package_sha256"] != payload.package_sha256 or not 3 <= len(reference) <= 200:
+            raise ValueError("Receipt or package mismatch")
+        if not verify:
+            supabase.rpc("record_receipt", {"hid": handoff["id"], "reference_text": reference}).execute()
+            return {"success": True, "status": "needs_review"}
+        row, _, digest = _package(supabase, submission_id)
+        if digest != payload.package_sha256 or reference != handoff["receipt"]:
+            raise ValueError("Receipt or package mismatch")
+        event = receipt_event(row, handoff, user["id"])
+        get_supabase_client().rpc("confirm_filing", {
+            "hid": handoff["id"], "actor": user["id"], "event": event,
+            "signature": sign_audit_log(event)
         }).execute()
-
-        run_id = run.data[0]["id"]
-
-        if not dry_run:
-            try:
-                from ..automation.submission_engine import execute_submission
-                result = await execute_submission(submission_id, run_id, dry_run=False)
-
-                # Update follow-up status if submission succeeded
-                if result.get("success"):
-                    try:
-                        supabase.table("follow_ups").update({
-                            "status": "checked",
-                            "portal_status": "submitted",
-                        }).eq("submission_id", submission_id).execute()
-                    except Exception:
-                        pass
-
-                return SubmissionExecuteResponse(
-                    success=True,
-                    run_id=run_id,
-                    status="success" if result.get("success") else "failed",
-                    receipt_id=result.get("receipt_id"),
-                    screenshots=result.get("screenshots"),
-                    message="Submission completed" if result.get("success") else "Submission failed",
-                    error=result.get("error"),
-                )
-            except Exception as exec_err:
-                logger.error("Submission execution failed", id=submission_id, error=str(exec_err))
-                supabase.table("submission_runs").update({
-                    "status": "failed",
-                    "error_message": str(exec_err)[:500],
-                }).eq("id", run_id).execute()
-                return SubmissionExecuteResponse(
-                    success=False,
-                    run_id=run_id,
-                    status="failed",
-                    message="Submission execution failed",
-                    error=str(exec_err)[:500],
-                )
-
-        logger.info("Submission finalized", id=submission_id, run_id=run_id, dry_run=dry_run)
-
-        return SubmissionExecuteResponse(
-            success=True,
-            run_id=run_id,
-            status="pending",
-            message="Dry run completed"
-        )
-
+        return {"success": True, "status": "confirmed"}
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error("Failed to finalize", id=submission_id, error=str(e))
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to finalize submission"
-        )
+    except Exception:
+        raise HTTPException(409, "Receipt not verified. Refresh and reconcile with the portal.") from None
 
-
-# ===========================================
-# Task Management (with auto-unlock)
-# ===========================================
 
 @router.patch("/{submission_id}/tasks/{task_id}", response_model=BaseResponse)
 async def update_task(
@@ -698,7 +570,37 @@ async def update_task(
 # File Upload (with safety scan)
 # ===========================================
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"
+
+
+
+@router.get("/{submission_id}/files/{file_id}")
+def download_submission_file(submission_id: uuid.UUID, file_id: uuid.UUID,
+                             supabase: Client = Depends(get_request_supabase),
+                             user: dict = Depends(require_officer)):
+    # Resolve access through the user's scoped client before any service-role object read.
+    sid = str(submission_id)
+    rows = (supabase.table("submissions").select("owner_id").eq("id", sid).execute().data)
+    if not rows or (rows[0]["owner_id"] != user["id"] and user["role"] != "admin"):
+        raise HTTPException(404, "Attachment unavailable")
+    files = (supabase.table("submission_files")
+             .select("storage_path,scan_status,file_size,content_sha256")
+             .eq("submission_id", sid).eq("id", str(file_id)).execute().data)
+    if not files:
+        raise HTTPException(404, "Attachment unavailable")
+
+    def read(path):
+        bucket, key = path.split("/", 1)
+        return get_supabase_client().storage.from_(bucket).download(key)
+
+    try:
+        body = verified_attachment(sid, files[0], read)
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(409, "Attachment requires verification") from None
+    except Exception:
+        raise HTTPException(503, "Private storage unavailable") from None
+    return Response(body, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "attachment"})
 
 
 @router.post("/{submission_id}/files", status_code=status.HTTP_201_CREATED)
@@ -715,7 +617,7 @@ async def upload_submission_file(
     try:
         submission = (
             supabase.table("submissions")
-            .select("id, owner_id")
+            .select("id, owner_id, status, handoffs:filing_handoffs(id)")
             .eq("id", submission_id)
             .single()
             .execute()
@@ -734,6 +636,9 @@ async def upload_submission_file(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not authorized to upload files to this submission",
             )
+
+        if submission.data.get("status") == "submitted" or submission.data.get("handoffs"):
+            raise HTTPException(409, "Filing frozen. Reconcile before adding attachments.")
 
         # Read in chunks to enforce size limit without buffering unbounded data
         chunks = []
@@ -773,38 +678,18 @@ async def upload_submission_file(
                 detail=f"File rejected: disallowed type ({file_type}) or size exceeds limit",
             )
 
-        unique_id = uuid.uuid4().hex
-        storage_key = f"{submission_id}/{unique_id}_{file_name}"
-
-        storage_path: str
-        try:
-            supabase.storage.from_("submission-files").upload(
-                path=storage_key,
-                file=file_content,
-                file_options={"content-type": file_type},
-            )
-            storage_path = f"submission-files/{storage_key}"
-            logger.info("File uploaded to Supabase Storage", submission_id=submission_id, path=storage_path)
-        except Exception as storage_err:
-            logger.warning("Supabase Storage unavailable, falling back to local disk", error=str(storage_err)[:200])
-            local_dir = UPLOAD_DIR / submission_id
-            local_dir.mkdir(parents=True, exist_ok=True)
-            local_path = local_dir / f"{unique_id}_{file_name}"
-            local_path.write_bytes(file_content)
-            storage_path = str(local_path)
-            logger.info("File saved to local disk", submission_id=submission_id, path=storage_path)
+        stored = store_private("submission-files", submission_id, file_content, file_type)
 
         record_data = {
             "submission_id": submission_id,
             "file_name": file_name,
             "file_size": file_size,
             "file_type": file_type,
-            "storage_path": storage_path,
-            "scan_status": scan_status,
+            **stored,
             "uploaded_by": user["id"],
         }
 
-        result = supabase.table("submission_files").insert(record_data).execute()
+        result = get_supabase_client().table("submission_files").insert(record_data).execute()
 
         if not result.data:
             raise HTTPException(
@@ -812,7 +697,7 @@ async def upload_submission_file(
                 detail="Failed to create file record",
             )
 
-        logger.info("Submission file created", submission_id=submission_id, file_id=result.data[0].get("id"), scan=scan_status)
+        logger.info("Submission file created", submission_id=submission_id, file_id=result.data[0].get("id"), scan=stored["scan_status"])
 
         return result.data[0]
 
@@ -921,7 +806,7 @@ async def generate_proposal_section(
     submission_id: str,
     req: GenerateSectionRequest,
     supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_officer),
 ):
     """
     (Re)generate a single proposal section using AI.
@@ -938,7 +823,7 @@ async def generate_proposal_section(
 
     submission = (
         supabase.table("submissions")
-        .select("id, owner_id, opportunity_id, proposal_sections")
+        .select("id, owner_id, opportunity_id, proposal_sections, package_version")
         .eq("id", submission_id)
         .single()
         .execute()
@@ -964,22 +849,17 @@ async def generate_proposal_section(
     try:
         content = await generate_section(req.section, opp.data, profile, provider=req.provider)
     except Exception as e:
-        logger.error("Section generation failed", section=req.section, error=str(e))
+        logger.error("Section generation failed", section=req.section, kind=type(e).__name__)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"AI generation failed: {str(e)[:200]}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI generation unavailable. Previous proposal preserved.",
         )
 
-    # Persist the generated section into submissions.proposal_sections (JSONB column).
-    # If the column doesn't exist the update will fail silently — we still return the content.
-    try:
-        existing_sections = submission.data.get("proposal_sections") or {}
-        existing_sections[req.section] = {"content": content, "status": "generated"}
-        supabase.table("submissions").update(
-            {"proposal_sections": existing_sections}
-        ).eq("id", submission_id).execute()
-    except Exception:
-        pass  # column may not exist; content is still returned to frontend
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(503, "Empty proposal response. Previous proposal preserved.")
+    sections = dict(submission.data.get("proposal_sections") or {})
+    sections[req.section] = {"content": content, "status": "generated"}
+    save_sections(submission_id, submission.data["package_version"], sections, supabase, user)
 
     logger.info("Proposal section generated", submission_id=submission_id, section=req.section)
     return {"section": req.section, "content": content, "status": "generated"}
@@ -990,11 +870,11 @@ async def generate_full_proposal(
     submission_id: str,
     req: GenerateProposalRequest,
     supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_officer),
 ):
     """
     Generate all (or selected) proposal sections in one call.
-    Sections are generated sequentially and persisted as they complete.
+    Persist only a complete response at the requested revision.
     Returns a map of section → {content, status}.
     """
     from ..ai.proposal_generator import generate_full_proposal as _gen_full, SECTION_NAMES
@@ -1002,7 +882,7 @@ async def generate_full_proposal(
 
     submission = (
         supabase.table("submissions")
-        .select("id, owner_id, opportunity_id")
+        .select("id, owner_id, opportunity_id, proposal_sections, package_version")
         .eq("id", submission_id)
         .single()
         .execute()
@@ -1024,24 +904,44 @@ async def generate_full_proposal(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found")
 
     profile = get_company_profile()
-    target_sections = req.sections or SECTION_NAMES
+    target_sections = SECTION_NAMES if req.sections is None else req.sections
+    if (not target_sections or len(target_sections) != len(set(target_sections))
+            or any(key not in SECTION_NAMES for key in target_sections)):
+        raise HTTPException(422, "Select valid, distinct proposal sections")
 
     try:
         results = await _gen_full(opp.data, profile, sections=target_sections, provider=req.provider)
     except Exception as e:
-        logger.error("Full proposal generation failed", submission_id=submission_id, error=str(e))
+        logger.error("Full proposal generation failed", submission_id=submission_id, kind=type(e).__name__)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"AI generation failed: {str(e)[:200]}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI generation unavailable. Previous proposal preserved.",
         )
 
-    # Persist all sections
-    try:
-        supabase.table("submissions").update(
-            {"proposal_sections": results}
-        ).eq("id", submission_id).execute()
-    except Exception:
-        pass
+    if not results or set(results) != set(target_sections) or any(
+        not isinstance(value, dict) or value.get("status") != "generated"
+        or not isinstance(value.get("content"), str) or not value["content"].strip()
+        for value in results.values()
+    ):
+        raise HTTPException(503, "Incomplete proposal. Previous proposal preserved.")
+    sections = {**(submission.data.get("proposal_sections") or {}), **results}
+    save_sections(submission_id, submission.data["package_version"], sections, supabase, user)
 
     logger.info("Full proposal generated", submission_id=submission_id, sections=list(results.keys()))
     return {"sections": results, "status": "complete"}
+
+@router.patch("/{submission_id}/sections")
+def save_sections(submission_id: str, version: int, sections: dict,
+                  supabase: Client = Depends(get_request_supabase),
+                  user: dict = Depends(require_officer)):
+    if not sections or any(not isinstance(v, dict) or not isinstance(v.get("content"), str)
+                           or not v["content"].strip() for v in sections.values()):
+        raise HTTPException(422, "Resolve empty sections before saving")
+    try:
+        result = supabase.table("submissions").update({"proposal_sections": sections}).eq(
+            "id", submission_id).eq("package_version", version).execute()
+        if not result.data:
+            raise ValueError()
+    except Exception:
+        raise HTTPException(409, "Version changed or frozen. Refresh before editing.") from None
+    return {"success": True}

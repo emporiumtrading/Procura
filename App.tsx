@@ -24,7 +24,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRoles?: strin
   children,
   allowedRoles,
 }) => {
-  const { user, loading } = useAuth();
+  const { user, loading, role } = useAuth();
 
   if (loading) {
     return (
@@ -39,14 +39,9 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRoles?: strin
     return <Navigate to="/" replace />;
   }
 
-  // Role-based access check uses app_metadata.role (set server-side, not user-editable).
-  // The backend is the true enforcement point; this redirect is for UX only.
+  // The profile API is authoritative. Backend permissions are enforced separately.
   if (allowedRoles) {
-    const userRole =
-      (user as any).app_metadata?.role ||
-      (user as any).user_metadata?.role ||
-      'viewer';
-    if (!allowedRoles.includes(userRole)) {
+    if (!allowedRoles.includes(role)) {
       return <Navigate to="/access-denied" replace />;
     }
   }

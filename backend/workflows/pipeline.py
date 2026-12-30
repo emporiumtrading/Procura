@@ -124,9 +124,14 @@ async def run_pipeline(
             from ..database import get_supabase_client
             sections = await generate_full_proposal(opportunity, profile)
             db = get_supabase_client()
-            db.table("submissions").update(
+            if not sections or any(v.get("status") != "generated" or not v.get("content", "").strip()
+                                   for v in sections.values()):
+                raise RuntimeError("Incomplete proposal")
+            saved = db.table("submissions").update(
                 {"proposal_sections": sections}
-            ).eq("id", submission_id).execute()
+            ).eq("id", submission_id).eq("package_version", 1).eq("approval_status", "pending").execute()
+            if not saved.data:
+                raise RuntimeError("Draft changed during generation")
 
             result["actions"].append({"type": "proposal_generated", "submission_id": submission_id})
             logger.info("Pipeline: proposal auto-generated", opp_id=opp_id, submission_id=submission_id)
@@ -150,7 +155,7 @@ async def _auto_create_submission(opportunity: dict, user_id: Optional[str]) -> 
         # Check if a submission already exists for this opportunity
         existing = db.table("submissions").select("id").eq("opportunity_id", opp_id).execute()
         if existing.data:
-            return existing.data[0]["id"]  # already pursued
+            return None  # never overwrite an existing pursuit on a retry
 
         # Find the first admin/officer to assign as owner
         owner_id = user_id
@@ -167,31 +172,21 @@ async def _auto_create_submission(opportunity: dict, user_id: Optional[str]) -> 
         portal = "SAM.gov" if opportunity.get("source", "").lower() == "sam" else (opportunity.get("source") or "unknown")
         now = datetime.now(timezone.utc).isoformat()
 
-        sub = db.table("submissions").insert({
+        sub = db.rpc("open_workspace", {"item": {
             "opportunity_id": opp_id,
             "owner_id": owner_id,
             "title": opportunity.get("title", "Auto-draft"),
             "portal": portal,
             "due_date": opportunity.get("due_date", now),
-            "status": "draft",
             "notes": f"Auto-created by pipeline orchestrator (fit={opportunity.get('fit_score', '?')})",
-        }).execute()
+        }}).execute()
 
         if not sub.data:
             return None
 
-        submission_id = sub.data[0]["id"]
+        submission_id = sub.data
 
-        # Create default tasks
-        default_tasks = [
-            {"submission_id": submission_id, "title": "Complete Checklist", "subtitle": "Review and complete all required fields"},
-            {"submission_id": submission_id, "title": "Upload Documents", "subtitle": "Attach all required documents"},
-            {"submission_id": submission_id, "title": "Legal Review", "subtitle": "Obtain legal department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Finance Review", "subtitle": "Obtain finance department approval", "locked": True},
-            {"submission_id": submission_id, "title": "Final Review", "subtitle": "Complete final review before submission", "locked": True},
-        ]
-        db.table("submission_tasks").insert(default_tasks).execute()
-
+        # Workspace initialization is part of the submission insert.
         return submission_id
 
     except Exception as e:

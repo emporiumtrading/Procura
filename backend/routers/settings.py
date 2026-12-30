@@ -5,21 +5,25 @@ API key management and system configuration
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import structlog
 
 from ..dependencies import require_role
 from ..api_keys import (
     MANAGED_KEYS,
     get_api_key,
-    get_api_key_status,
+    key_statuses,
     store_api_key,
     delete_api_key,
-    invalidate_cache,
 )
 from ..config import settings
+from ..model_registry import DEFAULTS, resolve_model
 
 logger = structlog.get_logger()
+
+
+def _allowed_key(name):
+    return name in MANAGED_KEYS and (name != "FREELLMAPI_API_KEY" or settings.gateway_sandbox)
 
 router = APIRouter(tags=["Settings"])
 
@@ -39,9 +43,8 @@ class APIKeyBulkUpdate(BaseModel):
 class GeneralSettingsUpdate(BaseModel):
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
-    llm_temperature: Optional[float] = None
-    llm_max_tokens: Optional[int] = None
-    openmanus_url: Optional[str] = None
+    llm_temperature: Optional[float] = Field(None, ge=0, le=1)
+    llm_max_tokens: Optional[int] = Field(None, ge=256, le=8192)
 
 
 # ============================================
@@ -53,14 +56,11 @@ async def list_api_keys(
     user: dict = Depends(require_role(["admin"]))
 ):
     """List all managed API keys with their configuration status."""
-    result = {}
-    for key_name, meta in MANAGED_KEYS.items():
-        status = get_api_key_status(key_name)
-        result[key_name] = {
-            **meta,
-            **status,
-        }
-    return {"keys": result}
+    try:
+        statuses = key_statuses()
+    except RuntimeError:
+        raise HTTPException(503, "Credential status unavailable") from None
+    return {"keys": {name: {**meta, **statuses[name]} for name, meta in MANAGED_KEYS.items() if _allowed_key(name)}}
 
 
 @router.put("/api-keys/{key_name}")
@@ -70,7 +70,7 @@ async def update_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Store or update a single API key (encrypted in vault)."""
-    if key_name not in MANAGED_KEYS:
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     value = body.value.strip()
@@ -85,7 +85,7 @@ async def update_api_key(
     return {
         "success": True,
         "key": key_name,
-        "preview": f"****{value[-4:]}" if len(value) >= 4 else "****",
+        "preview": None,
     }
 
 
@@ -97,7 +97,7 @@ async def bulk_update_api_keys(
     """Store or update multiple API keys at once."""
     results = {}
     for key_name, value in body.keys.items():
-        if key_name not in MANAGED_KEYS:
+        if not _allowed_key(key_name):
             results[key_name] = {"success": False, "error": "Unknown key"}
             continue
         value = value.strip()
@@ -117,10 +117,12 @@ async def remove_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Remove a stored API key (falls back to env var if available)."""
-    if key_name not in MANAGED_KEYS:
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     success = delete_api_key(key_name)
+    if not success:
+        raise HTTPException(503, "Removal unconfirmed. Refresh the credential list.")
     logger.info("API key removed", key=key_name, by=user.get("email"))
     return {"success": success, "key": key_name}
 
@@ -131,51 +133,23 @@ async def test_api_key(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Test connectivity for a specific API key."""
-    if key_name not in MANAGED_KEYS:
+    if key_name == "FREELLMAPI_API_KEY" and not settings.gateway_sandbox:
+        return {"success": False, "error": "Provider unavailable"}
+    if not _allowed_key(key_name):
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
-    resolved = get_api_key(key_name)
-    if not resolved:
-        return {"success": False, "error": "API key not configured"}
-
     try:
-        if key_name == "ANTHROPIC_API_KEY":
-            import anthropic
-            client = anthropic.Anthropic(api_key=resolved)
-            response = client.messages.create(
-                model="claude-sonnet-4-20250514",
-                max_tokens=10,
-                messages=[{"role": "user", "content": "Say OK"}],
-            )
-            return {"success": True, "provider": "anthropic", "message": "Connected"}
+        # The model client checks the deployment policy before it reads a key.
+        # A preliminary lookup here would decrypt a disabled provider and race rotation.
+        if MANAGED_KEYS[key_name]["category"] == "ai":
+            from ..ai.llm_client import check_structured_connection
+            return await check_structured_connection(key_name.split("_")[0].lower())
 
-        elif key_name == "OPENAI_API_KEY":
-            import openai
-            client = openai.OpenAI(api_key=resolved)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                max_tokens=10,
-                messages=[{"role": "user", "content": "Say OK"}],
-            )
-            return {"success": True, "provider": "openai", "message": "Connected"}
+        resolved = get_api_key(key_name)
+        if not resolved:
+            return {"success": False, "error": "API key not configured"}
 
-        elif key_name == "GOOGLE_API_KEY":
-            try:
-                from google import genai
-                client = genai.Client(api_key=resolved)
-                response = client.models.generate_content(
-                    model="gemini-2.0-flash",
-                    contents="Say OK",
-                )
-                return {"success": True, "provider": "google", "message": "Connected"}
-            except ImportError:
-                import google.generativeai as genai_legacy
-                genai_legacy.configure(api_key=resolved)
-                model = genai_legacy.GenerativeModel("gemini-pro")
-                model.generate_content("Say OK")
-                return {"success": True, "provider": "google", "message": "Connected"}
-
-        elif key_name == "GOVCON_API_KEY":
+        if key_name == "GOVCON_API_KEY":
             import httpx
             async with httpx.AsyncClient(timeout=10) as client:
                 resp = await client.get(
@@ -184,7 +158,7 @@ async def test_api_key(
                     params={"limit": 1},
                 )
                 return {
-                    "success": resp.status_code in (200, 401, 403),
+                    "success": resp.status_code == 200,
                     "status_code": resp.status_code,
                     "message": "Reachable" if resp.status_code == 200 else f"HTTP {resp.status_code}",
                 }
@@ -215,21 +189,11 @@ async def test_api_key(
                     "message": "Connected" if resp.status_code == 200 else f"HTTP {resp.status_code}",
                 }
 
-        elif key_name == "OPENMANUS_API_KEY":
-            # OpenManus key is no longer needed (browser-use uses LLM keys directly)
-            # but we test that browser automation prerequisites are available
-            from ..automation.openmanus_client import OpenManusClient
-            client = OpenManusClient(headless=True)
-            healthy = await client.health_check()
-            return {
-                "success": healthy,
-                "message": "Browser automation ready" if healthy else "Missing LLM key or Playwright browser",
-            }
 
         return {"success": False, "error": "No test available for this key"}
 
     except Exception as e:
-        return {"success": False, "error": str(e)[:300]}
+        return {"success": False, "error": "Provider unavailable"}
 
 
 # ============================================
@@ -240,31 +204,17 @@ async def test_api_key(
 async def get_general_settings(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Get general platform settings."""
-    from ..database import get_supabase_client
-
-    client = get_supabase_client()
-
-    # Load relevant settings from DB
-    db_settings = {}
+    from ..ai.llm_client import model_settings
     try:
-        rows = client.table("system_settings").select("key, value").in_("key", [
-            "llm_provider", "llm_model", "llm_temperature", "llm_max_tokens",
-            "openmanus_url",
-        ]).execute()
-        db_settings = {r["key"]: r["value"] for r in (rows.data or [])}
+        config = model_settings()
     except Exception:
-        pass
-
-    return {
-        "llm_provider": db_settings.get("llm_provider", settings.PROCURA_LLM_PROVIDER),
-        "llm_model": db_settings.get("llm_model", settings.LLM_MODEL),
-        "llm_temperature": float(db_settings.get("llm_temperature", settings.LLM_TEMPERATURE)),
-        "llm_max_tokens": int(db_settings.get("llm_max_tokens", settings.LLM_MAX_TOKENS)),
-        "openmanus_url": db_settings.get("openmanus_url", settings.OPENMANUS_API_URL),
-        "environment": settings.ENVIRONMENT,
-        "debug": settings.DEBUG,
-    }
+        raise HTTPException(503, "Model settings unavailable") from None
+    try:
+        config["llm_model"] = resolve_model(config["llm_provider"], config["llm_model"])
+    except ValueError:
+        config["llm_model"] = "unavailable"
+    return {**config, "environment": settings.ENVIRONMENT, "debug": settings.DEBUG,
+            "freellmapi_sandbox": settings.gateway_sandbox}
 
 
 @router.put("/general")
@@ -275,31 +225,35 @@ async def update_general_settings(
     """Update general platform settings."""
     from ..database import get_supabase_client
 
-    client = get_supabase_client()
-    updated = {}
+    if body.llm_provider is not None or body.llm_model is not None:
+        provider = body.llm_provider
+        if provider is None:
+            provider = (await get_general_settings(user))["llm_provider"]
+        if provider not in DEFAULTS or (provider == "freellmapi" and not settings.gateway_sandbox):
+            raise HTTPException(422, "Unsupported provider")
+        try:
+            # Legacy aliases remain readable, but new writes must explicitly match.
+            if (body.llm_model or "").strip() not in ("", DEFAULTS[provider]):
+                raise ValueError("Choose the registered model for this provider or leave it blank.")
+            body.llm_model = resolve_model(provider, body.llm_model)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        body.llm_provider = provider
 
-    fields = {
-        "llm_provider": body.llm_provider,
-        "llm_model": body.llm_model,
-        "llm_temperature": str(body.llm_temperature) if body.llm_temperature is not None else None,
-        "llm_max_tokens": str(body.llm_max_tokens) if body.llm_max_tokens is not None else None,
-        "openmanus_url": body.openmanus_url,
-    }
-
-    for key, value in fields.items():
-        if value is not None:
-            try:
-                client.table("system_settings").upsert({
-                    "key": key,
-                    "value": value,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "updated_by": user.get("id"),
-                }).execute()
-                updated[key] = value
-            except Exception as e:
-                logger.warning("Failed to update setting", key=key, error=str(e)[:200])
-
-    logger.info("General settings updated", keys=list(updated.keys()), by=user.get("email"))
+    updated = body.model_dump(exclude_none=True)
+    if not updated:
+        raise HTTPException(422, "No settings supplied")
+    timestamp = datetime.now(timezone.utc).isoformat()
+    rows = [{"key": key, "value": value, "updated_at": timestamp, "updated_by": user["id"]}
+            for key, value in updated.items()]
+    try:
+        # One PostgREST statement keeps provider, model and sampling parameters together.
+        result = get_supabase_client().table("system_settings").upsert(rows, on_conflict="key").execute()
+        if {row["key"]: row["value"] for row in result.data} != updated:
+            raise ValueError("Incomplete response")
+    except Exception:
+        raise HTTPException(503, "Settings save unconfirmed. Reload before retrying.") from None
+    logger.info("General settings updated", keys=list(updated.keys()), by=user["id"])
     return {"success": True, "updated": updated}
 
 
@@ -307,9 +261,9 @@ async def update_general_settings(
 async def reload_settings(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Force reload API keys from the database."""
-    invalidate_cache()
-    return {"success": True, "message": "Settings cache invalidated"}
+    """Compatibility endpoint. Every operation now reads the current settings."""
+    await list_api_keys(user)
+    return {"success": True, "message": "Credential status refreshed"}
 
 
 # ============================================
@@ -320,50 +274,4 @@ async def reload_settings(
 async def automation_status(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Check browser automation (OpenManus/browser-use) readiness."""
-    from ..automation.openmanus_client import OpenManusClient
-
-    status = {
-        "browser_use_installed": False,
-        "playwright_installed": False,
-        "chromium_available": False,
-        "llm_configured": False,
-        "ready": False,
-    }
-
-    try:
-        import browser_use
-        status["browser_use_installed"] = True
-    except ImportError:
-        pass
-
-    try:
-        import playwright
-        status["playwright_installed"] = True
-    except ImportError:
-        pass
-
-    try:
-        from playwright.async_api import async_playwright
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            await browser.close()
-            status["chromium_available"] = True
-    except Exception:
-        pass
-
-    try:
-        from ..automation.openmanus_client import _build_llm
-        _build_llm()
-        status["llm_configured"] = True
-    except Exception:
-        pass
-
-    status["ready"] = all([
-        status["browser_use_installed"],
-        status["playwright_installed"],
-        status["chromium_available"],
-        status["llm_configured"],
-    ])
-
-    return status
+    return {"ready": False, "manual_handoff": True}

@@ -208,18 +208,17 @@ async def trigger_manual_check(
             "ai_analysis": result.get("analysis"),
         }).execute()
 
-        # Update follow-up
-        supabase.table("follow_ups").update({
-            "last_checked_at": datetime.now(timezone.utc).isoformat(),
-            "last_result": result,
-            "portal_status": result.get("status"),
-            "checks_performed": (fu.data.get("checks_performed") or 0) + 1,
-        }).eq("id", follow_up_id).execute()
-
-        return {
-            "success": True,
-            "result": result,
-        }
+        # A source check never establishes the disposition of a filing.
+        observed = result["status"] in {"changed", "unchanged"}
+        values = {"last_result": result}
+        if observed:
+            values.update(last_checked_at=datetime.now(timezone.utc).isoformat(),
+                          checks_performed=(fu.data.get("checks_performed") or 0) + 1,
+                          status="updated" if result["changed"] else "checked")
+        elif result["status"] == "unsupported":
+            values["auto_check"] = False
+        supabase.table("follow_ups").update(values).eq("id", follow_up_id).execute()
+        return {"success": observed, "message": "Source check " + result["status"], "result": result}
 
     except HTTPException:
         raise

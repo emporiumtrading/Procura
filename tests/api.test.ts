@@ -169,12 +169,13 @@ describe('ProcuraAPI', () => {
     it('approveSubmission sends canonical step names via query params', async () => {
       fetchMock.mockResolvedValueOnce(createMockResponse(200, { success: true }));
 
-      const result = await api.approveSubmission('sub-001', 'legal');
+      const result = await api.approveSubmission('sub-001', 'legal', 4);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, options] = fetchMock.mock.calls[0];
       expect(url).toContain('/submissions/sub-001/approve?');
       expect(url).toContain('step=legal');
+      expect(url).toContain('version=4');
       expect(options.method).toBe('POST');
       expect(result.status).toBe(200);
     });
@@ -183,11 +184,11 @@ describe('ProcuraAPI', () => {
       fetchMock.mockResolvedValueOnce(createMockResponse(200, { success: true }));
 
       const reason = 'Missing budget approval + legal review';
-      const result = await api.rejectSubmission('sub-002', reason);
+      const result = await api.rejectSubmission('sub-002', reason, 4);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, options] = fetchMock.mock.calls[0];
-      expect(url).toContain('/submissions/sub-002/reject?reason=');
+      expect(url).toContain('/submissions/sub-002/reject?version=4&reason=');
       expect(url).toContain(encodeURIComponent(reason));
       expect(options.method).toBe('POST');
       expect(result.status).toBe(200);
@@ -224,6 +225,17 @@ describe('ProcuraAPI', () => {
   // -------------------------------------------------------
 
   describe('Retry logic', () => {
+    it('does not replay a write after a server error', async () => {
+      fetchMock.mockResolvedValue(createMockResponse(503, { detail: 'Unavailable' }));
+      expect((await api.finalizeSubmission('test')).error).toBe('Unavailable');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves application failures even with HTTP 200', async () => {
+      fetchMock.mockResolvedValue(createMockResponse(200, { status: 'failed', error: 'Review' }));
+      expect((await api.finalizeSubmission('test')).error).toBe('Review');
+    });
+
     it('retries on 5xx errors and eventually succeeds', async () => {
       vi.useFakeTimers();
 

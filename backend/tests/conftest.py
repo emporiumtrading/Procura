@@ -20,7 +20,11 @@ from typing import Any, Optional
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
+from functools import partial
+from types import SimpleNamespace
+
+import httpx
+from anyio.from_thread import start_blocking_portal
 
 from backend.dependencies import get_current_user, require_officer, require_admin, get_request_supabase
 from backend.main import app
@@ -170,7 +174,7 @@ def mock_supabase():
 @pytest.fixture()
 def test_app(mock_supabase):
     """
-    Provide a ``TestClient`` with auth and database dependencies overridden.
+    Provide an ASGI test client with auth and database dependencies overridden.
 
     The mock supabase client is injected so tests can call
     ``mock_supabase.query_builder.set_response(...)`` to control DB results.
@@ -181,8 +185,22 @@ def test_app(mock_supabase):
     app.dependency_overrides[require_admin] = lambda: MOCK_ADMIN_USER
     app.dependency_overrides[get_request_supabase] = lambda: mock_supabase
 
-    with TestClient(app, raise_server_exceptions=False) as client:
-        yield client
+    # Keep the app lifespan and all requests on one event loop.
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    try:
+        with start_blocking_portal() as portal:
+            async_client = httpx.AsyncClient(
+                transport=transport, base_url="http://testserver", follow_redirects=True,
+                headers={"user-agent": "testclient"}, trust_env=False,
+            )
+            with portal.wrap_async_context_manager(app.router.lifespan_context(app)), \
+                    portal.wrap_async_context_manager(async_client) as client:
+                def request(method, url, **kwargs):
+                    return portal.call(partial(client.request, method, url, **kwargs))
 
-    # Cleanup
-    app.dependency_overrides.clear()
+                yield SimpleNamespace(**{
+                    method: partial(request, method.upper())
+                    for method in ("get", "post", "patch", "put", "delete", "head", "options")
+                })
+    finally:
+        app.dependency_overrides.clear()

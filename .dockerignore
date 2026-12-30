@@ -10,3 +10,8 @@ __pycache__
 uploads/
 *.log
 .DS_Store
+.env*
+**/.env*
+backend/
+work/
+previous-api/

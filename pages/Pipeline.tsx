@@ -1,3 +1,4 @@
+import type { PipelineCard } from '../lib/contracts';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -16,18 +17,6 @@ import {
 import { api } from '../lib/api';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-
-type PipelineCard = {
-  id: string;
-  title: string;
-  agency: string;
-  fit_score?: number | null;
-  due_date?: string | null;
-  estimated_value?: number | null;
-  source?: string;
-  submission_id?: string | null;
-  submission_status?: string | null;
-};
 
 type PipelineStages = Record<string, PipelineCard[]>;
 

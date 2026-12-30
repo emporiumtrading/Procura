@@ -18,3 +18,12 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      supabase-python:
+        patterns:
+          - "supabase"
+          - "supabase-auth"
+          - "supabase-functions"
+          - "postgrest"
+          - "realtime"
+          - "storage3"

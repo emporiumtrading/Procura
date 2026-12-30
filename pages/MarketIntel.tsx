@@ -1,3 +1,4 @@
+import type { SummaryData, NaicsData, IncumbentData, AgencyTrendData } from '../lib/contracts';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   TrendingUp,
@@ -29,38 +30,6 @@ function TrendIcon({ direction }: { direction?: string }) {
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-
-interface SummaryData {
-  fiscal_year: number;
-  naics_codes: string[];
-  by_naics: Array<{ naics: string; total_spend: number | null; top_agency: string }>;
-  total_addressable_market: number;
-  insight: string;
-}
-
-interface NaicsData {
-  naics_code: string;
-  fiscal_year: number;
-  total_federal_spend: number;
-  top_agencies: Array<{ name: string; amount: number; count: number }>;
-  top_vendors: Array<{ name: string; amount: number; uei?: string }>;
-  insight: string;
-}
-
-interface IncumbentData {
-  naics_codes: string[];
-  fiscal_year: number;
-  incumbents: Array<{ rank: number; name: string; amount: number; uei?: string }>;
-  insight: string;
-}
-
-interface AgencyTrendData {
-  agency: string;
-  years_analyzed: number;
-  trend: Array<{ fiscal_year: number; obligations: number | null; award_count: number | null }>;
-  direction: string;
-  insight: string;
-}
 
 // ── Main Component ────────────────────────────────────────────────────────────
 

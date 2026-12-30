@@ -36,6 +36,7 @@ export const supabase = createClient(
 
 // Types
 interface AuthContextType {
+  role: string;
   user: User | null;
   session: Session | null;
   loading: boolean;
@@ -63,32 +64,28 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
-const getE2EMockUser = (): User | null => {
-  if (typeof window === 'undefined') return null;
-  // Security: E2E bypass only when explicitly enabled for test builds (VITE_E2E_TEST_MODE=1).
-  // Production deployments must never set this.
-  if (import.meta.env.PROD && import.meta.env.VITE_E2E_TEST_MODE !== '1') return null;
-  if (window.location.search.includes('e2e=1') || window.location.hash.includes('e2e=1')) {
-    return {
-      id: 'e2e-user',
-      email: 'e2e@test.com',
-      app_metadata: {},
-      user_metadata: { role: 'user' },
-      aud: 'authenticated',
-      created_at: '',
-    } as User;
-  }
-  return null;
-};
-
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
-  const e2eUser = getE2EMockUser();
-  const [user, setUser] = useState<User | null>(e2eUser);
+  const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(() => (e2eUser !== null ? false : true));
+  const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState<{ id: string; role: string } | null>(null);
 
-  // Fail-fast if Supabase is not configured and we are NOT in an E2E bypass context.
-  if (!supabaseConfigured && !e2eUser) {
+  useEffect(() => {
+    let active = true;
+    setProfile(null);
+    if (user?.id && session?.access_token) {
+      api.getUser('me').then(({ data, error }) => {
+        if (!active) return;
+        const role = !error && data?.id === user.id ? data.role : 'viewer';
+        setProfile({ id: user.id, role: role || 'viewer' });
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [user?.id, session?.access_token]);
+
+  if (!supabaseConfigured) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-white">
         <div className="text-center max-w-md p-8">
@@ -102,8 +99,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }
 
   useEffect(() => {
-    if (e2eUser !== null) return;
-
     let cancelled = false;
     const safetyTimeout = setTimeout(() => {
       if (!cancelled) {
@@ -178,8 +173,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
 
       return { error };
-    } catch (err: any) {
-      return { error: { message: err.message || 'Authentication failed' } as AuthError };
+    } catch (err) {
+      return {
+        error: {
+          message: err instanceof Error && err.message ? err.message : 'Authentication failed',
+        } as AuthError,
+      };
     }
   };
 
@@ -214,7 +213,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const value = {
     user,
     session,
-    loading,
+    role: profile && profile.id === user?.id ? profile.role : 'viewer',
+    loading: loading || Boolean(user && session && profile?.id !== user.id),
     signIn,
     signUp,
     signOut,

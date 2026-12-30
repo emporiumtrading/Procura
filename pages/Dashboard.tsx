@@ -29,7 +29,6 @@ import {
   formatDate,
   formatStatus,
   getOpportunityCategory,
-  getPrimaryLink,
   getSamNoticeUrl,
   getSamSearchUrl,
   getSourceBadgeClass,
@@ -110,18 +109,11 @@ const useDashboardLayoutMode = (ref: React.RefObject<HTMLElement | null>) => {
   return mode;
 };
 
-const BACKEND_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8001/api').replace(
-  /\/api$/,
-  ''
-);
+const BACKEND_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/api$/, '');
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const userRole =
-    (user as any)?.app_metadata?.role ||
-    (user as any)?.user_metadata?.role ||
-    'viewer';
+  const { role: userRole } = useAuth();
   const canSync = userRole === 'admin' || userRole === 'contract_officer';
 
   const layoutRef = useRef<HTMLDivElement | null>(null);
@@ -151,7 +143,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return '';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return '';
-      const value = (parsed as any).search;
+      const value = parsed.search;
       return typeof value === 'string' ? value : '';
     } catch {
       return '';
@@ -164,7 +156,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'all';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'all';
-      const value = (parsed as any).statusFilter;
+      const value = parsed.statusFilter;
       if (
         value === 'all' ||
         value === 'new' ||
@@ -187,7 +179,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'all';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'all';
-      const value = (parsed as any).sourceFilter;
+      const value = parsed.sourceFilter;
       return typeof value === 'string' && value.length > 0 ? value : 'all';
     } catch {
       return 'all';
@@ -203,7 +195,7 @@ const Dashboard: React.FC = () => {
       if (!raw) return 'any';
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return 'any';
-      const value = (parsed as any).minFitScore;
+      const value = parsed.minFitScore;
       if (value === 'any') return 'any';
       const n = typeof value === 'number' ? value : Number(value);
       return Number.isFinite(n) ? n : 'any';
@@ -225,7 +217,12 @@ const Dashboard: React.FC = () => {
       if (!raw) return DEFAULT_COLUMNS;
       const parsed = JSON.parse(raw);
       if (!isRecord(parsed)) return DEFAULT_COLUMNS;
-      return { ...DEFAULT_COLUMNS, ...(parsed as any) };
+      const restored = { ...DEFAULT_COLUMNS };
+      for (const key of Object.keys(restored) as ColumnKey[]) {
+        const flag = parsed[key];
+        if (typeof flag === 'boolean') restored[key] = flag;
+      }
+      return restored;
     } catch {
       return DEFAULT_COLUMNS;
     }
@@ -342,9 +339,9 @@ const Dashboard: React.FC = () => {
             : typeof raw === 'number'
               ? raw
               : Number(raw);
-        if (!Number.isFinite(v as any)) return false;
-        if (minValue !== null && (v as number) < minValue) return false;
-        if (maxValue !== null && (v as number) > maxValue) return false;
+        if (v === null || !Number.isFinite(v)) return false;
+        if (minValue !== null && v < minValue) return false;
+        if (maxValue !== null && v > maxValue) return false;
       }
 
       return true;
@@ -423,7 +420,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const list = (response.data as any)?.data ?? [];
+    const list = Array.isArray(response.data) ? response.data : [];
     setOpportunities(list);
     setSelectedIds(new Set());
     setIsLoading(false);
@@ -436,7 +433,7 @@ const Dashboard: React.FC = () => {
     const wake = async () => {
       for (let i = 0; i < 18; i++) {
         try {
-          const res = await fetch(`${BACKEND_BASE}/health`, {
+          const res = await fetch(BACKEND_BASE ? BACKEND_BASE + '/health' : '/api/health', {
             signal: AbortSignal.timeout(5_000),
           });
           if (res.ok && !cancelled) {
@@ -530,7 +527,10 @@ const Dashboard: React.FC = () => {
     if (syncRemainingSeconds > 0) return;
 
     setIsSyncing(true);
-    setNotice({ kind: 'info', message: 'Sync started. Fetching from SAM.gov and other sources (up to 90 s)…' });
+    setNotice({
+      kind: 'info',
+      message: 'Sync started. Fetching from SAM.gov and other sources (up to 90 s)…',
+    });
     setSyncUntilMs(Date.now() + 90_000);
 
     const response = await api.triggerSync();
@@ -540,7 +540,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    setNotice({ kind: 'success', message: (response.data as any)?.message ?? 'Sync completed.' });
+    setNotice({ kind: 'success', message: response.data?.message ?? 'Sync completed.' });
     await loadOpportunities();
     setIsSyncing(false);
   };
@@ -603,7 +603,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const submissionId = (response.data as any)?.id as string | undefined;
+    const submissionId = response.data?.id as string | undefined;
     if (!submissionId) {
       setNotice({ kind: 'error', message: 'Workspace created, but no submission id returned.' });
       setIsCreatingWorkspace(false);
@@ -642,7 +642,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
-    const submissionId = (subRes.data as any)?.id as string | undefined;
+    const submissionId = subRes.data?.id as string | undefined;
     if (!submissionId) {
       setNotice({ kind: 'error', message: 'Workspace created but no submission id returned.' });
       setIsQuickPursuing(false);
@@ -819,7 +819,10 @@ const Dashboard: React.FC = () => {
                             : 'Sync Opportunities'}
                       </button>
                     ) : (
-                      <span className="text-xs text-gray-400 px-2" title="Contact an admin to sync new opportunities">
+                      <span
+                        className="text-xs text-gray-400 px-2"
+                        title="Contact an admin to sync new opportunities"
+                      >
                         Sync requires officer access
                       </span>
                     )}
@@ -926,7 +929,7 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="filter-status"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as any)}
+                  onChange={(e) => setStatusFilter(e.target.value)}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="all">All statuses</option>
@@ -1006,7 +1009,10 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="sort-select"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                  }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>
@@ -1166,7 +1172,9 @@ const Dashboard: React.FC = () => {
                       </button>
                     )}
                     {opportunities.length === 0 && !canSync && (
-                      <p className="text-xs text-gray-400">Contact an admin or contract officer to sync opportunities.</p>
+                      <p className="text-xs text-gray-400">
+                        Contact an admin or contract officer to sync opportunities.
+                      </p>
                     )}
                   </div>
                 ) : (
@@ -1279,8 +1287,6 @@ const Dashboard: React.FC = () => {
                           {paginatedOpportunities.map((opp) => {
                             const meta = extractContractMetadata(opp);
                             const category = getOpportunityCategory(opp);
-                            const links = extractLinks(opp);
-                            const primaryLink = getPrimaryLink(opp);
 
                             return (
                               <tr
@@ -1296,7 +1302,11 @@ const Dashboard: React.FC = () => {
                                   }
                                 }}
                                 tabIndex={0}
-                                className={`cursor-pointer hover:bg-gray-50 transition-colors ${selectedId === opp.id ? 'bg-gray-50 border-l-4 border-l-gray-900' : 'border-l-4 border-l-transparent'}`}
+                                className={`cursor-pointer hover:bg-gray-50 transition-colors ${
+                                  selectedId === opp.id
+                                    ? 'bg-gray-50 border-l-4 border-l-gray-900'
+                                    : 'border-l-4 border-l-transparent'
+                                }`}
                               >
                                 <td className={`${tdBase}`} onClick={(e) => e.stopPropagation()}>
                                   <input
@@ -1334,7 +1344,9 @@ const Dashboard: React.FC = () => {
                                 {columns.source && (
                                   <td className={`${tdBase} whitespace-nowrap`}>
                                     <span
-                                      className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(opp.source)}`}
+                                      className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(
+                                        opp.source
+                                      )}`}
                                     >
                                       {opp.source}
                                     </span>
@@ -1393,7 +1405,10 @@ const Dashboard: React.FC = () => {
                                       <div
                                         className="h-full bg-gray-900"
                                         style={{
-                                          width: `${Math.max(0, Math.min(100, opp.fit_score ?? 0))}%`,
+                                          width: `${Math.max(
+                                            0,
+                                            Math.min(100, opp.fit_score ?? 0)
+                                          )}%`,
                                         }}
                                       />
                                     </div>
@@ -1401,7 +1416,9 @@ const Dashboard: React.FC = () => {
                                 </td>
                                 <td className={`${tdBase} whitespace-nowrap`}>
                                   <span
-                                    className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(opp.status)}`}
+                                    className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(
+                                      opp.status
+                                    )}`}
                                   >
                                     {formatStatus(opp.status)}
                                   </span>
@@ -1463,12 +1480,16 @@ const Dashboard: React.FC = () => {
                         <Copy size={14} /> Copy
                       </button>
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(selectedOpportunity.status)}`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(
+                          selectedOpportunity.status
+                        )}`}
                       >
                         {formatStatus(selectedOpportunity.status)}
                       </span>
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(selectedOpportunity.source)}`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(
+                          selectedOpportunity.source
+                        )}`}
                       >
                         {selectedOpportunity.source}
                       </span>
@@ -1488,7 +1509,6 @@ const Dashboard: React.FC = () => {
                     const links = extractLinks(selectedOpportunity);
                     const category = getOpportunityCategory(selectedOpportunity);
                     const dueInDays = daysUntil(selectedOpportunity.due_date);
-                    const primaryLink = getPrimaryLink(selectedOpportunity);
                     const samSearchUrl = getSamSearchUrl(selectedOpportunity);
 
                     return (
@@ -1797,7 +1817,10 @@ const Dashboard: React.FC = () => {
                             : 'Sync Opportunities'}
                       </button>
                     ) : (
-                      <span className="text-xs text-gray-400 px-2" title="Contact an admin to sync new opportunities">
+                      <span
+                        className="text-xs text-gray-400 px-2"
+                        title="Contact an admin to sync new opportunities"
+                      >
                         Sync requires officer access
                       </span>
                     )}
@@ -1884,7 +1907,7 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="filter-status"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as any)}
+                  onChange={(e) => setStatusFilter(e.target.value)}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="all">All statuses</option>
@@ -1964,7 +1987,10 @@ const Dashboard: React.FC = () => {
                 <select
                   data-testid="sort-select"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                  }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>
@@ -2124,7 +2150,9 @@ const Dashboard: React.FC = () => {
                       </button>
                     )}
                     {opportunities.length === 0 && !canSync && (
-                      <p className="text-xs text-gray-400">Contact an admin or contract officer to sync opportunities.</p>
+                      <p className="text-xs text-gray-400">
+                        Contact an admin or contract officer to sync opportunities.
+                      </p>
                     )}
                   </div>
                 ) : (
@@ -2203,8 +2231,6 @@ const Dashboard: React.FC = () => {
                       {paginatedOpportunities.map((opp) => {
                         const meta = extractContractMetadata(opp);
                         const category = getOpportunityCategory(opp);
-                        const links = extractLinks(opp);
-                        const primaryLink = getPrimaryLink(opp);
 
                         return (
                           <tr
@@ -2220,7 +2246,11 @@ const Dashboard: React.FC = () => {
                               }
                             }}
                             tabIndex={0}
-                            className={`cursor-pointer hover:bg-gray-50 transition-colors ${selectedId === opp.id ? 'bg-gray-50 border-l-4 border-l-gray-900' : 'border-l-4 border-l-transparent'}`}
+                            className={`cursor-pointer hover:bg-gray-50 transition-colors ${
+                              selectedId === opp.id
+                                ? 'bg-gray-50 border-l-4 border-l-gray-900'
+                                : 'border-l-4 border-l-transparent'
+                            }`}
                           >
                             <td className="px-2 py-4" onClick={(e) => e.stopPropagation()}>
                               <input
@@ -2254,7 +2284,9 @@ const Dashboard: React.FC = () => {
                             {columns.source && (
                               <td className="px-3 py-4 whitespace-nowrap">
                                 <span
-                                  className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(opp.source)}`}
+                                  className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(
+                                    opp.source
+                                  )}`}
                                 >
                                   {opp.source}
                                 </span>
@@ -2315,7 +2347,9 @@ const Dashboard: React.FC = () => {
                             </td>
                             <td className="px-2 py-4 whitespace-nowrap">
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(opp.status)}`}
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(
+                                  opp.status
+                                )}`}
                               >
                                 {formatStatus(opp.status)}
                               </span>
@@ -2369,7 +2403,9 @@ const Dashboard: React.FC = () => {
 
                 {/* Modal panel */}
                 <div
-                  className={`fixed inset-y-0 right-0 w-full ${effectiveLayout === 'stacked' ? 'max-w-lg' : 'max-w-md'} bg-white shadow-xl z-50 flex flex-col`}
+                  className={`fixed inset-y-0 right-0 w-full ${
+                    effectiveLayout === 'stacked' ? 'max-w-lg' : 'max-w-md'
+                  } bg-white shadow-xl z-50 flex flex-col`}
                 >
                   <div className="p-4 border-b border-gray-100 flex items-center justify-between">
                     <div className="min-w-0 flex-1">
@@ -2385,12 +2421,16 @@ const Dashboard: React.FC = () => {
                           <Copy size={14} /> Copy
                         </button>
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(selectedOpportunity.status)}`}
+                          className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getStatusBadgeClass(
+                            selectedOpportunity.status
+                          )}`}
                         >
                           {formatStatus(selectedOpportunity.status)}
                         </span>
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(selectedOpportunity.source)}`}
+                          className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${getSourceBadgeClass(
+                            selectedOpportunity.source
+                          )}`}
                         >
                           {selectedOpportunity.source}
                         </span>
@@ -2416,7 +2456,6 @@ const Dashboard: React.FC = () => {
                       const links = extractLinks(selectedOpportunity);
                       const category = getOpportunityCategory(selectedOpportunity);
                       const dueInDays = daysUntil(selectedOpportunity.due_date);
-                      const primaryLink = getPrimaryLink(selectedOpportunity);
                       const samSearchUrl = getSamSearchUrl(selectedOpportunity);
 
                       return (
@@ -2700,7 +2739,9 @@ const Dashboard: React.FC = () => {
           </div>
           <ChevronDown
             size={16}
-            className={`text-gray-400 transition-transform duration-200 ${newsFeedOpen ? 'rotate-180' : ''}`}
+            className={`text-gray-400 transition-transform duration-200 ${
+              newsFeedOpen ? 'rotate-180' : ''
+            }`}
           />
         </button>
         {newsFeedOpen && (

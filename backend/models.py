@@ -144,8 +144,7 @@ class SubmissionCreate(BaseModel):
 
 
 class SubmissionUpdate(BaseModel):
-    status: Optional[SubmissionStatus] = None
-    approval_status: Optional[ApprovalStatus] = None
+    model_config = {"extra": "forbid"}
     notes: Optional[str] = None
 
 
@@ -155,6 +154,7 @@ class SubmissionFileResponse(BaseModel):
     file_size: Optional[int] = None
     file_type: Optional[str] = None
     storage_path: str
+    content_sha256: Optional[str] = None
     scan_status: str
     created_at: datetime
 
@@ -169,6 +169,9 @@ class SubmissionTaskResponse(BaseModel):
 
 
 class SubmissionResponse(BaseModel):
+    package_version: int = 1
+    handoffs: Optional[List[dict]] = None
+    proposal_sections: Optional[dict] = None
     id: str
     opportunity_id: str
     owner_id: str
@@ -187,8 +190,26 @@ class SubmissionResponse(BaseModel):
     tasks: Optional[List[SubmissionTaskResponse]] = None
 
 
+class OpportunitySummary(BaseModel):
+    id: str
+    title: str
+    external_ref: str
+    agency: str
+
+
+class OwnerSummary(BaseModel):
+    id: str
+    email: str
+    full_name: Optional[str] = None
+
+
+class SubmissionSummary(SubmissionResponse):
+    opportunity: Optional[OpportunitySummary] = None
+    owner: Optional[OwnerSummary] = None
+
+
 class SubmissionListResponse(BaseResponse):
-    data: List[SubmissionResponse]
+    data: List[SubmissionSummary]
     total: int
 
 

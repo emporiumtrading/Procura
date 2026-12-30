@@ -1,21 +1,7 @@
+import type { Article } from '../lib/contracts';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, Loader2, Newspaper, RefreshCw, Search } from 'lucide-react';
 import api from '../lib/api';
-
-interface Article {
-  title: string;
-  description: string | null;
-  url: string;
-  urlToImage: string | null;
-  publishedAt: string;
-  source: { name: string };
-  author: string | null;
-}
-
-interface NewsFeedData {
-  totalResults: number;
-  articles: Article[];
-}
 
 const DEFAULT_QUERY = 'government contracts OR federal procurement';
 
@@ -78,7 +64,7 @@ const NewsFeed: React.FC = () => {
     }
 
     // Backend returns configured:false when NEWS_API_KEY is not set (200, no error)
-    if ((response.data as any)?.configured === false) {
+    if (response.configured === false) {
       setNotConfigured(true);
       setArticles([]);
       setTotalResults(0);
@@ -86,7 +72,7 @@ const NewsFeed: React.FC = () => {
       return;
     }
 
-    const payload = (response.data as any)?.data as NewsFeedData | undefined;
+    const payload = response.data;
     setArticles(payload?.articles ?? []);
     setTotalResults(payload?.totalResults ?? 0);
     setIsLoading(false);

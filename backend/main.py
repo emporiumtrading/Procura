@@ -35,22 +35,6 @@ from .routers import market_intel
 
 logger = structlog.get_logger()
 
-# Celery is activated only when a remote Redis URL is configured.
-# This keeps the app startable on Render free-tier without Redis.
-_redis_url = (app_settings.REDIS_URL or "").strip()
-_celery_enabled = _redis_url.startswith("rediss://") or (
-    _redis_url.startswith("redis://")
-    and "localhost" not in _redis_url
-    and "127.0.0.1" not in _redis_url
-)
-if _celery_enabled:
-    try:
-        from .tasks.celery_app import celery_app as _celery_app  # noqa: F401
-        logger.info("Celery activated", broker=_redis_url[:40])
-    except Exception as _ce:
-        logger.warning("Celery import failed; scheduled tasks disabled", error=str(_ce))
-
-
 def _get_limiter_storage() -> str:
     """
     Use Redis for rate limiting when a non-localhost Redis URL is configured,
@@ -83,15 +67,8 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting Procura API", environment=app_settings.ENVIRONMENT)
     
-    # Initialize Celery beat schedule (uncomment when ready)
-    # celery_app.conf.beat_schedule = {
-    #     'discovery-govcon-every-15min': {
-    #         'task': 'tasks.discovery.run_connector',
-    #         'schedule': 900.0,  # 15 minutes
-    #         'args': ('govcon',)
-    #     },
-    # }
-    
+    logger.info("Discovery mode", scheduled=app_settings.SCHEDULED_DISCOVERY)
+
     yield
     
     # Shutdown
@@ -182,7 +159,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         })
     
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={
             "success": False,
             "message": "Validation error",
@@ -200,7 +177,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "success": False,
-            "message": "Internal server error" if app_settings.is_production else str(exc)
+            "message": "Internal server error" if app_settings.is_production or not app_settings.DEBUG else str(exc)
         }
     )
 
@@ -297,45 +274,34 @@ async def root():
     }
 
 
+@app.get("/live", tags=["Health"])
+def live():
+    return {"status": "alive"}
+
+
+@app.get("/api/health", include_in_schema=False)
 @app.get("/health", tags=["Health"])
 async def health_check():
-    """Detailed health check with actual connection verification"""
+    import redis
     from .database import get_supabase_client
+    from .readiness import readiness
+    body, code = await readiness(app_settings, get_supabase_client, redis.from_url)
+    return JSONResponse(body, status_code=code)
 
-    health_status = {
-        "status": "healthy",
-        "checks": {},
-        "environment": app_settings.ENVIRONMENT
-    }
 
-    # Check Supabase connection
+@app.get("/health/jobs", tags=["Health"])
+def job_health():
+    if not app_settings.SCHEDULED_DISCOVERY:
+        return {"mode": "manual"}
+    from .tasks.celery_app import celery_app
+    from .readiness import job_freshness
+    import redis
     try:
-        db = get_supabase_client()
-        db.table("profiles").select("id").limit(1).execute()
-        health_status["checks"]["database"] = "connected"
+        states = job_freshness(redis.from_url(app_settings.REDIS_URL, socket_timeout=2,
+                               socket_connect_timeout=1), celery_app.conf.beat_schedule)
+        return JSONResponse(states, status_code=503 if "stale" in states.values() else 200)
     except Exception:
-        health_status["checks"]["database"] = (
-            "unavailable" if app_settings.is_production else "error: connection failed"
-        )
-        health_status["status"] = "degraded"
-
-    # Check Redis whenever a redis:// URL is configured.
-    redis_url = (app_settings.REDIS_URL or "").strip()
-    if redis_url and (redis_url.startswith("redis://") or redis_url.startswith("rediss://")):
-        try:
-            import redis
-            r = redis.from_url(redis_url, socket_timeout=2)
-            r.ping()
-            health_status["checks"]["redis"] = "connected"
-        except Exception:
-            health_status["checks"]["redis"] = (
-                "unavailable" if app_settings.is_production else "error: connection failed"
-            )
-            health_status["status"] = "degraded"
-    else:
-        health_status["checks"]["redis"] = "not configured (optional)"
-
-    return health_status
+        return JSONResponse({"status": "unavailable"}, status_code=503)
 
 
 # ===========================================

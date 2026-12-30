@@ -5,12 +5,10 @@ import {
   CheckCircle,
   Circle,
   Upload,
-  Send,
   ChevronRight,
   AlertTriangle,
   Sparkles,
   Download,
-  Eye,
   Loader2,
   Shield,
   DollarSign,
@@ -41,6 +39,7 @@ type SubmissionFile = {
   file_type?: string | null;
   storage_path: string;
   scan_status?: string | null;
+  content_sha256?: string | null;
   created_at?: string | null;
 };
 
@@ -53,6 +52,13 @@ type ProposalSection = {
 type ProposalSections = Record<string, ProposalSection>;
 
 type SubmissionData = {
+  package_version: number;
+  handoffs?: {
+    id: string;
+    state: 'prepared' | 'needs_review' | 'confirmed';
+    package_sha256: string;
+    receipt?: string;
+  }[];
   id: string;
   opportunity_id: string;
   title: string;
@@ -96,7 +102,9 @@ const SubmissionWorkspace: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isCheckingCompliance, setIsCheckingCompliance] = useState(false);
-  const [complianceResult, setComplianceResult] = useState<any>(null);
+  const [complianceResult, setComplianceResult] = useState<
+    import('../lib/contracts').Qualification | null
+  >(null);
   const [approvingStep, setApprovingStep] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -187,15 +195,50 @@ const SubmissionWorkspace: React.FC = () => {
     await loadSubmission();
   };
 
-  const handleSubmit = async () => {
-    if (!submissionId) return;
+  const handoff = submission?.handoffs?.[0];
+  const unsaved = Object.keys(editedContent).some(
+    (k) => editedContent[k] !== (proposalSections[k]?.content || '')
+  );
+
+  const handleSubmit = async (action: 'prepare' | 'export' | 'receipt' | 'save') => {
+    if (!submissionId || !submission || isSubmitting) return;
     setIsSubmitting(true);
-    const response = await api.finalizeSubmission(submissionId, false);
-    if (response.error) {
-      setError(response.error);
+    setError(null);
+    try {
+      if (action === 'export') {
+        return await api.exportPackage(submissionId, handoff?.package_sha256 ?? '');
+      }
+      if (action === 'receipt' && handoff) {
+        const reference = window.prompt(
+          handoff.state === 'prepared'
+            ? 'Enter the receipt from the portal after filing once.'
+            : 'Independently check the portal, reference and package. Enter the verified receipt.'
+        );
+        if (!reference?.trim()) return;
+        const result = await api.recordReceipt(submissionId, handoff, reference.trim());
+        if (result.error) throw new Error(result.error);
+      } else if (action === 'save') {
+        const sections = { ...proposalSections };
+        for (const [key, text] of Object.entries(editedContent)) {
+          if (text !== proposalSections[key]?.content) {
+            sections[key] = { content: text, status: 'generated' };
+          }
+        }
+        const result = await api.saveSections(submissionId, submission.package_version, sections);
+        if (result.error) throw new Error(result.error);
+      } else if (action === 'prepare') {
+        const warning =
+          'Freeze this approved version for manual filing? No portal action will occur.';
+        if (!window.confirm(warning)) return;
+        const result = await api.finalizeSubmission(submissionId);
+        if (result.error) throw new Error(result.error);
+      }
+      await loadSubmission();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Refresh and verify the filing state.');
+    } finally {
+      setIsSubmitting(false);
     }
-    await loadSubmission();
-    setIsSubmitting(false);
   };
 
   const handleFileUpload = useCallback(
@@ -207,33 +250,15 @@ const SubmissionWorkspace: React.FC = () => {
       setError(null);
 
       try {
-        const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
-        for (let i = 0; i < files.length; i++) {
-          const formData = new FormData();
-          formData.append('file', files[i]);
-
-          const headers: Record<string, string> = {};
-          const token = api.getToken();
-          if (token) {
-            headers['Authorization'] = `Bearer ${token}`;
-          }
-
-          const response = await fetch(`${apiBase}/submissions/${submissionId}/files`, {
-            method: 'POST',
-            headers,
-            body: formData,
-          });
-
-          if (!response.ok) {
-            const errData = await response.json().catch(() => null);
-            throw new Error(
-              errData?.detail || `Upload failed for ${files[i].name} (status ${response.status})`
-            );
-          }
+        for (const file of Array.from(files)) {
+          const result = await api.uploadSubmissionFile(submissionId, file);
+          if (result.error) throw new Error(result.error);
         }
         await loadSubmission();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'File upload failed');
+        // Earlier files in a batch may already be stored. Never replay the batch.
+        await loadSubmission();
+        setError(err instanceof Error ? err.message : 'Upload unconfirmed. Check the file list.');
       } finally {
         setIsUploading(false);
         if (fileInputRef.current) {
@@ -261,7 +286,7 @@ const SubmissionWorkspace: React.FC = () => {
       if (response.error) {
         setError(response.error);
       } else {
-        setComplianceResult(response.data);
+        setComplianceResult(response.data ?? null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Compliance check failed');
@@ -290,7 +315,7 @@ const SubmissionWorkspace: React.FC = () => {
             ...prev,
             [sectionKey]: { content, status: 'generated' },
           }));
-          setEditedContent((prev) => ({ ...prev, [sectionKey]: content }));
+          await loadSubmission();
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Generation failed');
@@ -318,7 +343,7 @@ const SubmissionWorkspace: React.FC = () => {
         Object.entries(response.data.sections).forEach(([k, v]) => {
           edits[k] = v.content || '';
         });
-        setEditedContent(edits);
+        await loadSubmission();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Generation failed');
@@ -381,11 +406,16 @@ const SubmissionWorkspace: React.FC = () => {
   const handleApproveStep = useCallback(
     async (stepName: string) => {
       if (!submissionId) return;
+      if (unsaved) return setError('Save edits before review.');
       setApprovingStep(stepName);
       setError(null);
       try {
-        const response = await api.approveSubmission(submissionId, stepName);
-        if (response.error) setError(response.error);
+        const response = await api.approveSubmission(
+          submissionId,
+          stepName,
+          submission?.package_version ?? 0
+        );
+        if (response.error) throw new Error(response.error);
         await loadSubmission();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Approval failed');
@@ -393,12 +423,13 @@ const SubmissionWorkspace: React.FC = () => {
         setApprovingStep(null);
       }
     },
-    [submissionId]
+    [submissionId, submission?.package_version, unsaved]
   );
 
   const handleRejectStep = useCallback(
     async (stepName: string) => {
       if (!submissionId) return;
+      if (unsaved) return setError('Save edits before review.');
       const reason = window.prompt(`Reason for rejecting ${stepName.replace(/_/g, ' ')}:`);
       if (reason === null) return;
       if (!reason.trim()) {
@@ -408,8 +439,12 @@ const SubmissionWorkspace: React.FC = () => {
       setApprovingStep(stepName);
       setError(null);
       try {
-        const response = await api.rejectSubmission(submissionId, reason.trim());
-        if (response.error) setError(response.error);
+        const response = await api.rejectSubmission(
+          submissionId,
+          reason.trim(),
+          submission?.package_version ?? 0
+        );
+        if (response.error) throw new Error(response.error);
         await loadSubmission();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Rejection failed');
@@ -417,7 +452,7 @@ const SubmissionWorkspace: React.FC = () => {
         setApprovingStep(null);
       }
     },
-    [submissionId]
+    [submissionId, submission?.package_version, unsaved]
   );
 
   // ── Badge helpers ──────────────────────────────────────────────────────────
@@ -518,20 +553,53 @@ const SubmissionWorkspace: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button className="flex items-center gap-2 px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-all">
-                <Eye size={16} />
-                Preview
-              </button>
-              <button
-                onClick={handleSubmit}
-                disabled={isSubmitting}
-                className="flex items-center gap-2 px-3 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 transition-all disabled:opacity-60"
-              >
-                {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
-                {isSubmitting ? 'Submitting' : 'Submit'}
-              </button>
+              {!handoff && (
+                <button
+                  onClick={() => handleSubmit(unsaved ? 'save' : 'prepare')}
+                  disabled={
+                    isSubmitting || (!unsaved && submission?.approval_status !== 'complete')
+                  }
+                  className="px-3 py-2 bg-gray-900 text-white rounded-lg text-sm disabled:opacity-50"
+                >
+                  {unsaved ? 'Save and restart review' : 'Prepare manual filing'}
+                </button>
+              )}
             </div>
           </div>
+          {handoff && (
+            <div className="mb-4 rounded-lg bg-slate-100 p-3 text-sm" role="status">
+              <strong>
+                {handoff.state === 'confirmed'
+                  ? 'Receipt verified'
+                  : handoff.state === 'needs_review'
+                    ? 'Awaiting independent administrator review'
+                    : 'Prepared for manual filing'}
+              </strong>
+              <p className="break-all">Package SHA-256 {handoff.package_sha256}</p>
+              {handoff.state === 'prepared' && (
+                <>
+                  <p>Procura has not sent this package. Check the portal before filing once.</p>
+                  <button
+                    className="mr-4 underline"
+                    onClick={() => handleSubmit('export')}
+                    disabled={isSubmitting}
+                  >
+                    Download package
+                  </button>
+                </>
+              )}
+              {handoff.state !== 'confirmed' && (
+                <button
+                  className="underline"
+                  onClick={() => handleSubmit('receipt')}
+                  disabled={isSubmitting}
+                >
+                  {handoff.state === 'prepared' ? 'Record portal receipt' : 'Verify against portal'}
+                </button>
+              )}
+              {handoff.state === 'confirmed' && <p>Portal receipt {handoff.receipt}</p>}
+            </div>
+          )}
 
           {/* Progress bars */}
           <div className="flex items-center gap-6">
@@ -751,7 +819,9 @@ const SubmissionWorkspace: React.FC = () => {
                     </button>
                     <div className="flex-1 min-w-0">
                       <p
-                        className={`text-sm font-medium ${task.completed ? 'text-gray-500 line-through' : 'text-gray-900'}`}
+                        className={`text-sm font-medium ${
+                          task.completed ? 'text-gray-500 line-through' : 'text-gray-900'
+                        }`}
                       >
                         {task.title}
                       </p>
@@ -802,7 +872,22 @@ const SubmissionWorkspace: React.FC = () => {
                     >
                       {doc.scan_status ?? 'pending'}
                     </span>
-                    <button className="p-1.5 hover:bg-gray-100 rounded-lg">
+                    <button
+                      aria-label={`Download ${doc.file_name}`}
+                      disabled={doc.scan_status !== 'clean' || !doc.content_sha256}
+                      onClick={() => {
+                        setError(null);
+                        api
+                          .downloadAttachment(
+                            submissionId,
+                            doc.id,
+                            doc.file_name,
+                            doc.content_sha256 ?? ''
+                          )
+                          .catch(() => setError('Unable to download this verified attachment.'));
+                      }}
+                      className="p-1.5 hover:bg-gray-100 rounded-lg disabled:opacity-40"
+                    >
                       <Download size={16} className="text-gray-400" />
                     </button>
                   </div>
@@ -820,7 +905,7 @@ const SubmissionWorkspace: React.FC = () => {
             />
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
+              disabled={isUploading || Boolean(handoff) || submission?.status === 'submitted'}
               className="flex items-center justify-center gap-2 w-full mt-4 py-3 border-2 border-dashed border-gray-200 rounded-lg text-sm text-gray-500 hover:border-gray-300 hover:text-gray-700 transition-all disabled:opacity-60"
             >
               {isUploading ? (
@@ -979,6 +1064,7 @@ const SubmissionWorkspace: React.FC = () => {
                 {(activeSectionData?.status === 'generated' ||
                   (activeSectionData && activeSectionData.status !== 'error')) && (
                   <textarea
+                    readOnly={Boolean(handoff)}
                     value={activeSectionContent}
                     onChange={(e) =>
                       setEditedContent((prev) => ({

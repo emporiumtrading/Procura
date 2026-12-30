@@ -3,7 +3,8 @@ Document Library Router
 Reusable document storage for cross-submission use.
 Supports versioning, tagging, and AI-extracted metadata.
 """
-import uuid
+from ..security.uploads import store_private
+from ..database import get_supabase_client
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
@@ -17,7 +18,7 @@ logger = structlog.get_logger()
 
 router = APIRouter()
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads" / "library"
+
 
 VALID_CATEGORIES = [
     "capability_statement", "past_performance", "pricing_template",
@@ -149,22 +150,7 @@ async def upload_document(
             file_name = "untitled"
         file_type = file.content_type or "application/octet-stream"
 
-        unique_id = uuid.uuid4().hex
-        storage_key = f"library/{unique_id}_{file_name}"
-
-        # Try Supabase Storage, fallback to local
-        try:
-            supabase.storage.from_("document-library").upload(
-                path=storage_key,
-                file=file_content,
-                file_options={"content-type": file_type},
-            )
-            storage_path = f"document-library/{storage_key}"
-        except Exception:
-            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            local_path = UPLOAD_DIR / f"{unique_id}_{file_name}"
-            local_path.write_bytes(file_content)
-            storage_path = str(local_path)
+        stored = store_private("document-library", user["id"], file_content, file_type)
 
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
 
@@ -176,13 +162,13 @@ async def upload_document(
             "file_name": file_name,
             "file_size": file_size,
             "file_type": file_type,
-            "storage_path": storage_path,
+            **stored,
             "version": 1,
             "is_latest": True,
             "uploaded_by": user["id"],
         }
 
-        result = supabase.table("document_library").insert(record).execute()
+        result = get_supabase_client().table("document_library").insert(record).execute()
 
         if not result.data:
             raise HTTPException(status_code=500, detail="Failed to create document record")
@@ -211,6 +197,11 @@ async def upload_new_version(
         if not existing.data:
             raise HTTPException(status_code=404, detail="Document not found")
 
+        if user["role"] != "admin" and existing.data.get("uploaded_by") != user["id"]:
+            raise HTTPException(403, "Only the owner or an administrator can replace a document")
+        if not existing.data.get("is_latest"):
+            raise HTTPException(409, "This version is no longer active")
+
         # Read in chunks to enforce size limit
         max_size = 50 * 1024 * 1024
         chunks = []
@@ -232,49 +223,16 @@ async def upload_new_version(
         file_name = Path(raw_name).name.lstrip(".") or "untitled"
         file_type = file.content_type or existing.data["file_type"]
 
-        unique_id = uuid.uuid4().hex
-        storage_key = f"library/{unique_id}_{file_name}"
+        stored = store_private("document-library", user["id"], file_content, file_type)
 
-        try:
-            supabase.storage.from_("document-library").upload(
-                path=storage_key,
-                file=file_content,
-                file_options={"content-type": file_type},
-            )
-            storage_path = f"document-library/{storage_key}"
-        except Exception:
-            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            local_path = UPLOAD_DIR / f"{unique_id}_{file_name}"
-            local_path.write_bytes(file_content)
-            storage_path = str(local_path)
-
-        # Mark old version as not latest
-        supabase.table("document_library").update({"is_latest": False}).eq("id", document_id).execute()
-
-        # Create new version
+        result = get_supabase_client().rpc("add_library_version", {
+            "previous": document_id, "actor": user["id"],
+            "item": dict(stored, file_name=file_name, file_size=total_size, file_type=file_type)
+        }).execute()
         new_version = existing.data["version"] + 1
-        parent_id = existing.data.get("parent_id") or document_id
-
-        record = {
-            "name": existing.data["name"],
-            "description": existing.data["description"],
-            "category": existing.data["category"],
-            "tags": existing.data["tags"],
-            "file_name": file_name,
-            "file_size": len(file_content),
-            "file_type": file_type,
-            "storage_path": storage_path,
-            "version": new_version,
-            "parent_id": parent_id,
-            "is_latest": True,
-            "uploaded_by": user["id"],
-        }
-
-        result = supabase.table("document_library").insert(record).execute()
-
         logger.info("New document version uploaded", doc_id=document_id, version=new_version)
 
-        return result.data[0]
+        return result.data[0] if isinstance(result.data, list) else result.data
 
     except HTTPException:
         raise
@@ -334,19 +292,14 @@ async def delete_document(
     supabase: Client = Depends(get_request_supabase),
     user: dict = Depends(require_officer)
 ):
-    """Delete a document from the library"""
+    """Archive the active version. Existing references and storage are preserved."""
     try:
-        existing = supabase.table("document_library").select("uploaded_by").eq("id", document_id).single().execute()
-        if not existing.data:
-            raise HTTPException(status_code=404, detail="Document not found")
-        if user.get("role") != "admin" and existing.data.get("uploaded_by") != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized to delete this document")
-
-        supabase.table("document_library").delete().eq("id", document_id).execute()
-        return {"success": True, "message": "Document deleted"}
-    except Exception as e:
-        logger.error("Failed to delete document", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to delete document")
+        result = supabase.rpc("archive_library_version", {"target": document_id}).execute()
+    except Exception:
+        raise HTTPException(503, "Archive unconfirmed. Reload the library.") from None
+    if result.data is not True:
+        raise HTTPException(409, "An active document and its owner or administrator are required")
+    return {"success": True, "status": "archived"}
 
 
 # ===========================================
@@ -364,7 +317,7 @@ async def link_document_to_submission(
     """Link a library document to a submission for reuse"""
     try:
         # Verify both exist
-        doc = supabase.table("document_library").select("id, name, usage_count").eq("id", document_id).single().execute()
+        doc = supabase.table("document_library").select("id, name, usage_count, scan_status, uploaded_by, is_latest").eq("id", document_id).single().execute()
         if not doc.data:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -372,6 +325,12 @@ async def link_document_to_submission(
         if not sub.data:
             raise HTTPException(status_code=404, detail="Submission not found")
 
+        if user.get("role") != "admin" and doc.data.get("uploaded_by") != user["id"]:
+            raise HTTPException(403, "Only the uploader or an administrator may link this version")
+        if not doc.data.get("is_latest"):
+            raise HTTPException(409, "This version is no longer active")
+        if doc.data.get("scan_status") != "clean":
+            raise HTTPException(409, "Rescan document before linking")
         # Create link
         result = supabase.table("submission_document_links").insert({
             "submission_id": submission_id,

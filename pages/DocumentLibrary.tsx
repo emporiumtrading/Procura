@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import type { LibraryDocument } from '../lib/contracts';
+import { useState, useEffect, useCallback } from 'react';
 import {
   FileText,
   Upload,
@@ -6,11 +7,12 @@ import {
   Tag,
   Folder,
   Link2,
-  Trash2,
+  Archive,
   RefreshCw,
   Loader2,
 } from 'lucide-react';
 import api from '../lib/api';
+import { useAuth } from '../lib/AuthContext';
 
 const CATEGORIES = [
   { value: '', label: 'All Categories' },
@@ -29,7 +31,10 @@ const CATEGORIES = [
 ];
 
 const DocumentLibrary = () => {
-  const [documents, setDocuments] = useState<any[]>([]);
+  const { user, role } = useAuth();
+  const canUpload = role === 'admin' || role === 'contract_officer';
+  const canArchive = (owner: string) => role === 'admin' || (canUpload && user?.id === owner);
+  const [documents, setDocuments] = useState<LibraryDocument[]>([]);
   const safeDocuments = Array.isArray(documents) ? documents : [];
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -37,8 +42,7 @@ const DocumentLibrary = () => {
   const [category, setCategory] = useState('');
   const [showUpload, setShowUpload] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [_selectedDoc, setSelectedDoc] = useState<unknown>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Upload form
@@ -54,21 +58,10 @@ const DocumentLibrary = () => {
         category: category || undefined,
         search: search || undefined,
       });
-      const raw = res.data;
-      let list: any[] = [];
-      let totalCount: number;
-      if (Array.isArray(raw)) {
-        list = raw;
-        totalCount = raw.length;
-      } else if (raw && typeof raw === 'object' && 'data' in raw) {
-        const payload = raw as { data?: unknown[]; total?: number };
-        list = Array.isArray(payload.data) ? payload.data : [];
-        totalCount = typeof payload.total === 'number' ? payload.total : list.length;
-      } else {
-        totalCount = 0;
-      }
+      if (res.error) throw new Error('Document list unavailable');
+      const list = Array.isArray(res.data) ? res.data : [];
       setDocuments(list);
-      setTotal(totalCount);
+      setTotal(res.total ?? list.length);
     } catch {
       setError('Failed to load documents. Please try again.');
     } finally {
@@ -81,9 +74,10 @@ const DocumentLibrary = () => {
   }, [loadDocuments]);
 
   const handleUpload = async () => {
-    const file = fileRef.current?.files?.[0];
+    const file = uploadFile;
     if (!file || !uploadName) return;
 
+    setError(null);
     setUploading(true);
     try {
       const formData = new FormData();
@@ -93,12 +87,17 @@ const DocumentLibrary = () => {
       formData.append('category', uploadCategory);
       formData.append('tags', uploadTags);
 
-      await api.uploadDocument(formData);
+      const result = await api.uploadDocument(formData);
+      if (result.error || !result.data?.id || result.data.scan_status !== 'clean') {
+        setError(result.error || 'Upload unconfirmed. Check the library before retrying.');
+        return;
+      }
+      setError(null);
       setShowUpload(false);
       setUploadName('');
       setUploadDesc('');
       setUploadTags('');
-      if (fileRef.current) fileRef.current.value = '';
+      setUploadFile(null);
       loadDocuments();
     } catch {
       setError('Failed to upload document. Please try again.');
@@ -107,10 +106,17 @@ const DocumentLibrary = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this document?')) return;
-    await api.deleteDocument(id);
-    loadDocuments();
+  const handleArchive = async (id: string) => {
+    if (!confirm('Archive this document? Existing filing records and private files will remain.')) {
+      return;
+    }
+    setError(null);
+    const result = await api.deleteDocument(id);
+    if (result.error || result.data?.status !== 'archived') {
+      setError('Archive unconfirmed. Check ownership and refresh the library.');
+      return;
+    }
+    await loadDocuments();
   };
 
   const formatSize = (bytes: number) => {
@@ -137,12 +143,14 @@ const DocumentLibrary = () => {
           >
             <RefreshCw size={14} /> Refresh
           </button>
-          <button
-            onClick={() => setShowUpload(true)}
-            className="flex items-center gap-1.5 px-4 py-2 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800"
-          >
-            <Upload size={14} /> Upload Document
-          </button>
+          {canUpload && (
+            <button
+              onClick={() => setShowUpload(true)}
+              className="flex items-center gap-1.5 px-4 py-2 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800"
+            >
+              <Upload size={14} /> Upload Document
+            </button>
+          )}
         </div>
       </div>
 
@@ -185,10 +193,11 @@ const DocumentLibrary = () => {
       )}
 
       {/* Upload Modal */}
-      {showUpload && (
+      {canUpload && showUpload && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 w-full max-w-lg space-y-4">
             <h2 className="text-lg font-semibold text-gray-900">Upload Document</h2>
+            {error && <p className="text-sm text-red-700">{error}</p>}
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Name *</label>
@@ -240,7 +249,7 @@ const DocumentLibrary = () => {
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">File *</label>
                 <input
-                  ref={fileRef}
+                  onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
                   type="file"
                   className="w-full text-sm text-gray-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:bg-gray-100 file:text-gray-700 hover:file:bg-gray-200"
                 />
@@ -248,14 +257,18 @@ const DocumentLibrary = () => {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
-                onClick={() => setShowUpload(false)}
+                disabled={uploading}
+                onClick={() => {
+                  setUploadFile(null);
+                  setShowUpload(false);
+                }}
                 className="px-4 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleUpload}
-                disabled={uploading || !uploadName || !fileRef.current?.files?.length}
+                disabled={uploading || !uploadName.trim() || !uploadFile}
                 className="px-4 py-2 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:opacity-50 flex items-center gap-1.5"
               >
                 {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
@@ -275,7 +288,7 @@ const DocumentLibrary = () => {
         <div className="text-center py-20">
           <Folder size={48} className="mx-auto text-gray-300 mb-4" />
           <p className="text-gray-500 text-sm">
-            No documents yet. Upload your first reusable document.
+            No documents yet.{canUpload && ' Upload your first reusable document.'}
           </p>
         </div>
       ) : (
@@ -295,12 +308,15 @@ const DocumentLibrary = () => {
                     <p className="text-xs text-gray-400">{doc.file_name}</p>
                   </div>
                 </div>
-                <button
-                  onClick={() => handleDelete(doc.id)}
-                  className="text-gray-300 hover:text-red-500 p-1"
-                >
-                  <Trash2 size={14} />
-                </button>
+                {canArchive(doc.uploaded_by) && (
+                  <button
+                    aria-label={`Archive ${doc.name}`}
+                    onClick={() => handleArchive(doc.id)}
+                    className="text-gray-500 hover:text-gray-900 p-1"
+                  >
+                    <Archive size={14} />
+                  </button>
+                )}
               </div>
 
               {doc.description && (

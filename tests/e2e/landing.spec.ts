@@ -6,7 +6,7 @@ test.describe('Landing Page', () => {
   });
 
   test('renders the login form by default', async ({ page }) => {
-    await expect(page.getByRole('heading', { name: /procura/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /welcome back/i })).toBeVisible();
     await expect(page.getByPlaceholder(/email/i)).toBeVisible();
     await expect(page.getByPlaceholder(/password/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /sign in|log in/i })).toBeVisible();
@@ -24,8 +24,7 @@ test.describe('Landing Page', () => {
 
   test('shows validation error for empty login', async ({ page }) => {
     await page.getByRole('button', { name: /sign in|log in/i }).click();
-    // Should show some error feedback (Supabase will reject empty credentials)
-    await expect(page.getByText(/error|invalid|required/i)).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('form input:invalid').first()).toBeVisible();
   });
 
   test('shows forgot password form', async ({ page }) => {
@@ -40,12 +39,7 @@ test.describe('Landing Page', () => {
     // Initially password type
     await expect(passwordInput).toHaveAttribute('type', 'password');
 
-    // Toggle visibility
-    await page
-      .locator('button:near(:text("Password"))')
-      .filter({ has: page.locator('svg') })
-      .first()
-      .click();
+    await page.getByRole('button', { name: 'Toggle password visibility' }).click();
     await expect(passwordInput).toHaveAttribute('type', 'text');
   });
 });

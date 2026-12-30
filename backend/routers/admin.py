@@ -114,6 +114,8 @@ async def get_dashboard_metrics(
         connectors = await db.get_connectors()
         active_connectors = len([c for c in connectors if c.get("status") == "active"])
         total_connectors = len(connectors)
+        from .settings import get_general_settings
+        effective = await get_general_settings(user)
         
         return {
             "opportunities": {
@@ -138,8 +140,8 @@ async def get_dashboard_metrics(
             },
             "system": {
                 "environment": settings.ENVIRONMENT,
-                "llm_provider": settings.PROCURA_LLM_PROVIDER,
-                "llm_model": settings.LLM_MODEL,
+                "llm_provider": effective["llm_provider"],
+                "llm_model": effective["llm_model"],
                 "cache_enabled": True,
                 "redis_connected": await _check_redis(),
             },
@@ -156,20 +158,24 @@ async def get_dashboard_metrics(
 
 @router.get("/settings")
 async def list_system_settings(
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """List all system settings"""
-    result = await db.client.table("system_settings").select("*").execute()
-    return {"settings": result.data}
+    result = client.table("system_settings").select("*").execute()
+    return {"settings": [row for row in result.data if not row["key"].startswith("api_key.")]}
 
 
 @router.get("/settings/{key}")
 async def get_system_setting(
     key: str,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Get a specific system setting"""
-    result = await db.client.table("system_settings").select("*").eq("key", key).execute()
+    if key.startswith("api_key."):
+        raise HTTPException(404, "Setting not found")
+    result = client.table("system_settings").select("*").eq("key", key).execute()
     if not result.data:
         raise HTTPException(status_code=404, detail="Setting not found")
     return result.data[0]
@@ -179,10 +185,13 @@ async def get_system_setting(
 async def update_system_setting(
     key: str,
     update: SystemSettingUpdate,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Update a system setting"""
-    result = await db.client.table("system_settings").upsert({
+    if key.startswith(("api_key.", "llm_")):
+        raise HTTPException(422, "Use the dedicated settings route")
+    result = client.table("system_settings").upsert({
         "key": key,
         "value": update.value,
         "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -190,16 +199,21 @@ async def update_system_setting(
     }).execute()
     
     logger.info("System setting updated", key=key, by=user.get("email"))
-    return result.data[0] if result.data else {"key": key, "value": update.value}
+    if not result.data:
+        raise HTTPException(503, "Settings write unconfirmed")
+    return result.data[0]
 
 
 @router.delete("/settings/{key}")
 async def delete_system_setting(
     key: str,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Delete a system setting"""
-    await db.client.table("system_settings").delete().eq("key", key).execute()
+    if key.startswith(("api_key.", "llm_")):
+        raise HTTPException(422, "Use the dedicated settings route")
+    client.table("system_settings").delete().eq("key", key).execute()
     return {"deleted": True}
 
 
@@ -208,44 +222,40 @@ async def delete_system_setting(
 # ============================================
 
 @router.get("/feature-flags")
-async def list_feature_flags(
+def list_feature_flags(
     user: dict = Depends(require_role(["admin"]))
 ):
     """List all feature flags"""
-    # Check if table exists, if not return defaults
     try:
-        result = await db.client.table("feature_flags").select("*").execute()
-        return {"flags": result.data}
+        result = db.client.table("feature_flags").select("*").execute()
     except Exception:
-        # Return default flags if table doesn't exist yet
-        return {
-            "flags": [
-                {"key": "discovery_enabled", "enabled": True, "description": "Enable automated discovery"},
-                {"key": "ai_qualification", "enabled": True, "description": "Enable AI-powered qualification"},
-                {"key": "browser_automation", "enabled": False, "description": "Enable OpenManus automation"},
-                {"key": "autonomy_mode", "enabled": False, "description": "Enable autonomous approvals"},
-                {"key": "email_notifications", "enabled": True, "description": "Send email notifications"},
-            ]
-        }
+        raise HTTPException(503, "Feature flags unavailable") from None
+    if not isinstance(result.data, list):
+        raise HTTPException(503, "Feature flags unavailable")
+    return {"flags": result.data}
 
 
 @router.put("/feature-flags/{key}")
-async def update_feature_flag(
+def update_feature_flag(
     key: str,
     update: FeatureFlagUpdate,
     user: dict = Depends(require_role(["admin"]))
 ):
     """Update a feature flag"""
+    if key in {"autonomy_mode", "browser_automation"} and update.enabled:
+        raise HTTPException(409, "Automated approval and filing are disabled")
     try:
-        result = await db.client.table("feature_flags").upsert({
+        result = db.client.table("feature_flags").upsert({
             "key": key,
             "enabled": update.enabled,
             "description": update.description,
             "updated_at": datetime.now(timezone.utc).isoformat()
         }).execute()
-        return result.data[0] if result.data else {"key": key, "enabled": update.enabled}
     except Exception:
-        return {"key": key, "enabled": update.enabled, "description": update.description}
+        raise HTTPException(503, "Feature flag write unconfirmed") from None
+    if not result.data or result.data[0].get("key") != key or result.data[0].get("enabled") is not update.enabled:
+        raise HTTPException(503, "Feature flag write unconfirmed")
+    return result.data[0]
 
 
 # ============================================
@@ -253,14 +263,15 @@ async def update_feature_flag(
 # ============================================
 
 @router.get("/discovery/config")
-async def get_discovery_config(
+def get_discovery_config(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Get discovery configuration"""
-    connectors = await db.get_connectors()
-    
-    # Get settings
-    settings_result = await db.client.table("system_settings").select("*").in_("key", [
+    connectors = db.client.table("connectors").select(
+        "name,label,status,schedule_cron,rate_limit_per_min,last_run_at,last_success_at,error_count"
+    ).execute().data
+
+    settings_result = db.client.table("system_settings").select("*").in_("key", [
         "discovery_interval_minutes",
         "discovery_auto_enabled",
         "discovery_naics_filter",
@@ -270,7 +281,17 @@ async def get_discovery_config(
     
     settings_dict = {s["key"]: s["value"] for s in (settings_result.data or [])}
     
+    filters = settings_dict.get("discovery_naics_filter", [])
     return {
+        "sources": [
+            {"name": c["name"], "last_sync": c.get("last_success_at"),
+             "enabled": c.get("status") == "active",
+             "status": "disabled" if c.get("status") == "revoked" else
+                       "error" if c.get("status") != "active" or c.get("error_count") else
+                       "healthy" if c.get("last_success_at") else "pending"}
+            for c in connectors
+        ],
+        "naics_filters": [str(code) for code in filters] if isinstance(filters, list) else [],
         "connectors": [
             {
                 "name": c.get("name"),
@@ -286,7 +307,7 @@ async def get_discovery_config(
         ],
         "settings": {
             "interval_minutes": settings_dict.get("discovery_interval_minutes", 15),
-            "auto_enabled": settings_dict.get("discovery_auto_enabled", True),
+            "auto_enabled": settings_dict.get("discovery_auto_enabled", settings.SCHEDULED_DISCOVERY),
             "naics_filter": settings_dict.get("discovery_naics_filter", []),
             "min_value": settings_dict.get("discovery_min_value", 0),
             "agency_blacklist": settings_dict.get("discovery_agency_blacklist", [])
@@ -295,23 +316,29 @@ async def get_discovery_config(
 
 
 @router.put("/discovery/config")
-async def update_discovery_config(
+def update_discovery_config(
     config: Dict[str, Any],
     user: dict = Depends(require_role(["admin"]))
 ):
     """Update discovery configuration"""
-    settings_to_update = config.get("settings", {})
-    
-    for key, value in settings_to_update.items():
-        full_key = f"discovery_{key}"
-        await db.client.table("system_settings").upsert({
-            "key": full_key,
-            "value": value,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "updated_by": user.get("id")
-        }).execute()
-    
-    return {"updated": True, "settings": settings_to_update}
+    changes = config.get("settings")
+    if not isinstance(changes, dict) or not changes:
+        raise HTTPException(422, "Nonempty discovery settings required")
+    _save_admin_settings({"discovery_" + key: value for key, value in changes.items()}, user["id"])
+    return {"updated": True, "settings": changes}
+
+
+def _save_admin_settings(changes, actor):
+    # One statement prevents partially applying related configuration fields.
+    rows = [{"key": key, "value": value, "updated_at": datetime.now(timezone.utc).isoformat(),
+             "updated_by": actor} for key, value in changes.items()]
+    try:
+        result = db.client.table("system_settings").upsert(rows, on_conflict="key").execute()
+        confirmed = {row["key"]: row["value"] for row in result.data}
+    except Exception:
+        raise HTTPException(503, "Settings write unconfirmed") from None
+    if confirmed != changes:
+        raise HTTPException(503, "Settings write unconfirmed")
 
 
 @router.post("/discovery/trigger")
@@ -422,16 +449,33 @@ async def trigger_discovery(
 async def get_ai_config(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Get AI configuration"""
+    """Report the same database overrides and model resolution used in general settings."""
+    from .settings import get_general_settings
+    from ..ai.llm_client import approved_model
+    from ..api_keys import key_statuses
+    from importlib.util import find_spec
+    effective = await get_general_settings(user)
+    try:
+        statuses = key_statuses()
+    except RuntimeError:
+        raise HTTPException(503, "Credential status unavailable") from None
+    def installed(module):
+        try:
+            return find_spec(module) is not None
+        except (ValueError, ImportError):
+            return False
+    modules = {"google":"google.genai", "anthropic":"anthropic", "openai":"openai"}
+    if settings.gateway_sandbox:
+        modules["freellmapi"] = "httpx"
     return {
-        "provider": settings.PROCURA_LLM_PROVIDER,
-        "model": settings.LLM_MODEL,
-        "max_tokens": settings.LLM_MAX_TOKENS,
-        "temperature": settings.LLM_TEMPERATURE,
+        "provider": effective["llm_provider"],
+        "model": effective["llm_model"],
+        "max_tokens": effective["llm_max_tokens"],
+        "temperature": effective["llm_temperature"],
+        "model_approved": approved_model(effective["llm_provider"], effective["llm_model"]),
         "providers_available": {
-            "google": bool(settings.GOOGLE_API_KEY and settings.GOOGLE_API_KEY != "PLACEHOLDER_API_KEY"),
-            "anthropic": bool(settings.ANTHROPIC_API_KEY and "PLACEHOLDER" not in (settings.ANTHROPIC_API_KEY or "")),
-            "openai": bool(settings.OPENAI_API_KEY and "PLACEHOLDER" not in (settings.OPENAI_API_KEY or ""))
+            name: statuses[name.upper()+"_API_KEY"]["configured"] and installed(module)
+            for name, module in modules.items()
         },
         "qualification_thresholds": {
             "auto_qualify_min_score": 70,
@@ -445,27 +489,9 @@ async def get_ai_config(
 async def test_ai_connection(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Test AI connection"""
-    try:
-        from ..ai.llm_client import get_llm_client
-
-        client = get_llm_client()
-        test_prompt = "Respond with only the word 'connected' to confirm the connection is working."
-
-        response = await client.complete(test_prompt)
-
-        return {
-            "success": True,
-            "provider": client.provider,
-            "model": client.model,
-            "response_preview": response[:100] if response else None
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "provider": settings.PROCURA_LLM_PROVIDER,
-            "error": str(e)
-        }
+    """Require a validated synthetic response, using the configured provider."""
+    from ..ai.llm_client import check_structured_connection
+    return await check_structured_connection()
 
 
 # ============================================
@@ -473,12 +499,12 @@ async def test_ai_connection(
 # ============================================
 
 @router.get("/workflows/config")
-async def get_workflow_config(
+def get_workflow_config(
     user: dict = Depends(require_role(["admin"]))
 ):
     """Get workflow configuration"""
     # Get autonomy settings
-    autonomy_result = await db.client.table("system_settings").select("*").in_("key", [
+    autonomy_result = db.client.table("system_settings").select("*").in_("key", [
         "autonomy_enabled",
         "autonomy_threshold_usd"
     ]).execute()
@@ -487,7 +513,7 @@ async def get_workflow_config(
     
     return {
         "autonomy": {
-            "enabled": autonomy_settings.get("autonomy_enabled", False),
+            "enabled": False,
             "threshold_usd": autonomy_settings.get("autonomy_threshold_usd", 50000)
         },
         "approval_steps": [
@@ -505,24 +531,17 @@ async def get_workflow_config(
 
 
 @router.put("/workflows/config")
-async def update_workflow_config(
+def update_workflow_config(
     config: WorkflowConfigUpdate,
     user: dict = Depends(require_role(["admin"]))
 ):
     """Update workflow configuration"""
-    # Update autonomy settings
-    await db.client.table("system_settings").upsert({
-        "key": "autonomy_enabled",
-        "value": config.autonomy_enabled,
-        "updated_at": datetime.now(timezone.utc).isoformat()
-    }).execute()
-    
-    await db.client.table("system_settings").upsert({
-        "key": "autonomy_threshold_usd",
-        "value": config.autonomy_threshold,
-        "updated_at": datetime.now(timezone.utc).isoformat()
-    }).execute()
-    
+    if config.autonomy_enabled:
+        raise HTTPException(409, "Automated approval and filing are disabled")
+    if config.approval_steps:
+        raise HTTPException(422, "Approval steps cannot be changed here")
+    _save_admin_settings({"autonomy_enabled": False, "autonomy_threshold_usd": config.autonomy_threshold},
+                         user["id"])
     return {"updated": True}
 
 
@@ -615,15 +634,15 @@ async def retry_job(
 # ============================================
 
 @router.post("/cache/clear")
-async def clear_cache(
+def clear_cache(
     cache_type: Optional[str] = None,  # llm, all
     user: dict = Depends(require_role(["admin"]))
 ):
     """Clear system cache"""
-    if cache_type == "llm" or cache_type == "all":
-        # Clear LLM cache
-        await db.client.table("llm_cache").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
-    
+    if cache_type not in ("llm", "all"):
+        raise HTTPException(422, "Explicit cache type required")
+    db.client.table("llm_cache").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+
     logger.info("Cache cleared", type=cache_type, by=user.get("email"))
     return {"cleared": True, "type": cache_type or "all"}
 
@@ -767,7 +786,10 @@ async def update_user(
         if not safe_updates:
             raise HTTPException(status_code=400, detail="No valid fields to update")
 
-        supabase.table("profiles").update(safe_updates).eq("id", user_id).execute()
+        if "role" in safe_updates:
+            supabase.rpc("assign_profile_role", {"target": user_id, "desired": safe_updates.pop("role")}).execute()
+        if safe_updates:
+            supabase.table("profiles").update(safe_updates).eq("id", user_id).execute()
 
         logger.info("User updated", target_user_id=user_id, fields=list(safe_updates.keys()), by=user.get("email"))
         return BaseResponse(success=True, message="User updated")
@@ -805,11 +827,7 @@ async def invite_user(
         result = admin_client.auth.admin.invite_user_by_email(email)
 
         if result.user:
-            # Set the role on the profile that will be created by the trigger
-            try:
-                admin_client.table("profiles").update({"role": role}).eq("id", result.user.id).execute()
-            except Exception:
-                pass  # Profile may not exist yet if trigger hasn't fired
+            supabase.rpc("assign_profile_role", {"target": str(result.user.id), "desired": role}).execute()
 
         logger.info("User invited", email=email, role=role, by=user.get("email"))
         return BaseResponse(success=True, message=f"Invitation sent to {email}")
@@ -842,10 +860,7 @@ async def update_user_role(
         if not existing.data:
             raise HTTPException(status_code=404, detail="User not found")
 
-        # Update role
-        supabase.table("profiles").update({
-            "role": update.role.value,
-        }).eq("id", user_id).execute()
+        supabase.rpc("assign_profile_role", {"target": user_id, "desired": update.role.value}).execute()
 
         logger.info(
             "User role updated",

@@ -2,7 +2,11 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['tests/ui/**/*.test.{ts,tsx}', 'tests/e2e/**/*.spec.ts'],
+  testMatch: [
+    'tests/ui/**/*.test.{ts,tsx}',
+    'tests/e2e/**/*.spec.ts',
+    'tests/release/**/*.spec.ts',
+  ],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
@@ -12,9 +16,9 @@ export default defineConfig({
 
   use: {
     baseURL: process.env.E2E_BASE_URL || 'http://localhost:3000',
-    trace: 'on-first-retry',
-    screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
   },
 
   projects: [

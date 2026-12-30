@@ -58,6 +58,8 @@ async def verify_log_integrity(
         if not response.data:
             raise HTTPException(status_code=404, detail="Audit log not found")
         
+        if response.data.get("action") != "MANUAL_RECEIPT":
+            return BaseResponse(success=False, message="Legacy event requires original signed input for verification")
         is_valid = verify_audit_log(response.data, response.data["confirmation_hash"])
         
         if is_valid:

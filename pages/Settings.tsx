@@ -1,3 +1,4 @@
+import type { APIKeyInfo, GeneralSettings } from '../lib/contracts';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Key,
@@ -19,25 +20,6 @@ import {
   Settings as SettingsIcon,
 } from 'lucide-react';
 import { api } from '../lib/api';
-
-interface APIKeyInfo {
-  label: string;
-  category: string;
-  description: string;
-  configured: boolean;
-  source: string | null;
-  preview: string | null;
-}
-
-interface GeneralSettings {
-  llm_provider: string;
-  llm_model: string;
-  llm_temperature: number;
-  llm_max_tokens: number;
-  openmanus_url: string;
-  environment: string;
-  debug: boolean;
-}
 
 type TestResult = { success: boolean; message?: string; error?: string } | null;
 
@@ -72,6 +54,8 @@ const Settings: React.FC = () => {
 
   const loadAPIKeys = useCallback(async () => {
     setLoading(true);
+    setTestResults({});
+    setKeys({});
     setError(null);
     try {
       const response = await api.getAPIKeys();
@@ -91,11 +75,14 @@ const Settings: React.FC = () => {
     setGeneralLoading(true);
     try {
       const response = await api.getGeneralSettings();
-      if (response.data) {
+      if (response.error || !response.data?.llm_provider) {
+        setError('Unable to load model settings.');
+      } else {
         setGeneral(response.data);
+        setGeneralDirty(false);
       }
     } catch {
-      // ignore
+      setError('Unable to load model settings.');
     } finally {
       setGeneralLoading(false);
     }
@@ -126,12 +113,15 @@ const Settings: React.FC = () => {
     if (!value) return;
 
     setSavingKey(keyName);
+    setError(null);
     setSaveSuccess(null);
+    setTestResults({});
     try {
       const response = await api.updateAPIKey(keyName, value);
-      if (response.error) {
-        setError(response.error);
+      if (response.error || response.data?.success !== true || response.data?.key !== keyName) {
+        setError('Key update unconfirmed. Refresh before trying again.');
       } else {
+        setKeyVisibility((prev) => ({ ...prev, [keyName]: false }));
         setSaveSuccess(keyName);
         setKeyInputs((prev) => ({ ...prev, [keyName]: '' }));
         await loadAPIKeys();
@@ -149,8 +139,11 @@ const Settings: React.FC = () => {
     setTestResults((prev) => ({ ...prev, [keyName]: null }));
     try {
       const response = await api.testAPIKey(keyName);
-      if (response.data) {
-        setTestResults((prev) => ({ ...prev, [keyName]: response.data }));
+      if (response.data?.success === true) {
+        const { provider, model, message } = response.data;
+        const detail =
+          provider && model ? `Structured response verified for ${provider} / ${model}` : message;
+        setTestResults((prev) => ({ ...prev, [keyName]: { success: true, message: detail } }));
       } else {
         setTestResults((prev) => ({
           ...prev,
@@ -168,26 +161,43 @@ const Settings: React.FC = () => {
   };
 
   const handleDeleteKey = async (keyName: string) => {
+    setSavingKey(keyName);
+    setTestResults({});
+    setSaveSuccess(null);
+    setError(null);
     try {
-      await api.deleteAPIKey(keyName);
+      const response = await api.deleteAPIKey(keyName);
+      if (response.error || response.data?.success !== true || response.data?.key !== keyName) {
+        setError('Key removal unconfirmed. Refresh before trying again.');
+        return;
+      }
+      setKeyVisibility((prev) => ({ ...prev, [keyName]: false }));
       setKeyInputs((prev) => ({ ...prev, [keyName]: '' }));
       await loadAPIKeys();
     } catch {
       setError(`Failed to delete ${keyName}`);
+    } finally {
+      setSavingKey(null);
     }
   };
 
   const handleSaveGeneral = async () => {
     if (!general) return;
+    setTestResults({});
     setSavingGeneral(true);
     try {
-      await api.updateGeneralSettings({
+      setError(null);
+      const response = await api.updateGeneralSettings({
         llm_provider: general.llm_provider,
         llm_model: general.llm_model,
         llm_temperature: general.llm_temperature,
         llm_max_tokens: general.llm_max_tokens,
-        openmanus_url: general.openmanus_url,
       });
+      if (response.error || response.data?.success !== true) {
+        setError('Settings save unconfirmed. Check the selected model and reload before retrying.');
+        return;
+      }
+      setGeneral({ ...general, ...response.data.updated });
       setGeneralDirty(false);
     } catch {
       setError('Failed to save general settings');
@@ -217,14 +227,14 @@ const Settings: React.FC = () => {
     automation: {
       label: 'Automation',
       icon: <Bot size={20} />,
-      description: 'Browser automation and submission tools',
+      description: 'Manual filing controls',
     },
   };
 
   const renderKeyRow = (keyName: string, info: APIKeyInfo) => {
     const inputValue = keyInputs[keyName] || '';
     const isVisible = keyVisibility[keyName] || false;
-    const testResult = testResults[keyName];
+    const testResult = generalDirty ? null : testResults[keyName];
     const isTesting = testingKey === keyName;
     const isSaving = savingKey === keyName;
     const justSaved = saveSuccess === keyName;
@@ -238,7 +248,9 @@ const Settings: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <h4 className="text-sm font-semibold text-gray-900">{info.label}</h4>
-              {info.configured ? (
+              {info.source === 'unavailable' ? (
+                <span className="text-xs font-medium text-red-700">Key unavailable</span>
+              ) : info.configured ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-green-50 text-green-700 border border-green-200">
                   <CheckCircle size={10} /> Configured
                 </span>
@@ -247,7 +259,7 @@ const Settings: React.FC = () => {
                   <AlertTriangle size={10} /> Not Set
                 </span>
               )}
-              {info.source && (
+              {info.source && info.source !== 'unavailable' && (
                 <span className="text-[10px] text-gray-400 font-medium uppercase">
                   {info.source}
                 </span>
@@ -259,7 +271,9 @@ const Settings: React.FC = () => {
             {info.configured && (
               <button
                 onClick={() => handleTestKey(keyName)}
-                disabled={isTesting}
+                disabled={Boolean(
+                  testingKey || savingKey || inputValue || savingGeneral || generalDirty
+                )}
                 className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
               >
                 {isTesting ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
@@ -269,6 +283,7 @@ const Settings: React.FC = () => {
             {info.configured && info.source === 'database' && (
               <button
                 onClick={() => handleDeleteKey(keyName)}
+                disabled={Boolean(testingKey || savingKey || inputValue)}
                 className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 text-red-600 hover:bg-red-50 transition-colors"
               >
                 Remove
@@ -277,20 +292,12 @@ const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* Current masked value */}
-        {info.configured && info.preview && (
-          <div className="flex items-center gap-2 mb-3">
-            <span className="text-xs text-gray-400">Current:</span>
-            <code className="text-xs font-mono bg-gray-50 px-2 py-1 rounded text-gray-600">
-              {info.preview}
-            </code>
-          </div>
-        )}
-
         {/* Test result */}
         {testResult && (
           <div
-            className={`flex items-center gap-2 mb-3 p-2 rounded-lg text-xs font-medium ${testResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}
+            className={`flex items-center gap-2 mb-3 p-2 rounded-lg text-xs font-medium ${
+              testResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+            }`}
           >
             {testResult.success ? <CheckCircle size={14} /> : <XCircle size={14} />}
             {testResult.success
@@ -306,7 +313,13 @@ const Settings: React.FC = () => {
             <input
               type={isVisible ? 'text' : 'password'}
               value={inputValue}
-              onChange={(e) => setKeyInputs((prev) => ({ ...prev, [keyName]: e.target.value }))}
+              aria-label={`${info.label} API key`}
+              disabled={Boolean(testingKey || savingKey)}
+              onChange={(e) => {
+                setSaveSuccess(null);
+                setTestResults((prev) => ({ ...prev, [keyName]: null }));
+                setKeyInputs((prev) => ({ ...prev, [keyName]: e.target.value }));
+              }}
               placeholder={info.configured ? 'Enter new key to update...' : 'Enter API key...'}
               className="w-full pl-9 pr-10 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-none font-mono placeholder:font-sans transition-all"
             />
@@ -319,7 +332,7 @@ const Settings: React.FC = () => {
           </div>
           <button
             onClick={() => handleSaveKey(keyName)}
-            disabled={!inputValue.trim() || isSaving}
+            disabled={!inputValue.trim() || Boolean(savingKey || testingKey)}
             className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
               justSaved ? 'bg-green-600 text-white' : 'bg-gray-900 text-white hover:bg-gray-800'
             }`}
@@ -364,6 +377,7 @@ const Settings: React.FC = () => {
           </div>
         </div>
         <button
+          disabled={Boolean(savingGeneral || testingKey || savingKey)}
           onClick={() => {
             loadAPIKeys();
             loadGeneral();
@@ -438,8 +452,9 @@ const Settings: React.FC = () => {
                   <div>
                     <p className="text-sm font-medium text-blue-900">Secure Key Storage</p>
                     <p className="text-xs text-blue-700 mt-0.5">
-                      API keys are encrypted with AES-128 (Fernet) before storage. Keys stored here
-                      override environment variables.
+                      Stored keys are encrypted and take priority. Removing a stored key restores
+                      any environment key. Each test uses the saved configuration and contacts the
+                      provider.
                     </p>
                   </div>
                 </div>
@@ -522,9 +537,11 @@ const Settings: React.FC = () => {
                         Provider
                       </label>
                       <select
+                        disabled={savingGeneral}
+                        aria-label="Proposal provider"
                         value={general.llm_provider}
                         onChange={(e) => {
-                          setGeneral({ ...general, llm_provider: e.target.value });
+                          setGeneral({ ...general, llm_provider: e.target.value, llm_model: '' });
                           setGeneralDirty(true);
                         }}
                         className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-none bg-white"
@@ -532,6 +549,9 @@ const Settings: React.FC = () => {
                         <option value="anthropic">Anthropic (Claude)</option>
                         <option value="openai">OpenAI (GPT-4)</option>
                         <option value="google">Google (Gemini)</option>
+                        {general.freellmapi_sandbox && (
+                          <option value="freellmapi">FreeLLMAPI (synthetic only)</option>
+                        )}
                       </select>
                     </div>
                     <div>
@@ -540,6 +560,9 @@ const Settings: React.FC = () => {
                       </label>
                       <input
                         type="text"
+                        aria-label="Proposal model"
+                        placeholder="Use provider default"
+                        disabled={savingGeneral}
                         value={general.llm_model}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_model: e.target.value });
@@ -560,6 +583,7 @@ const Settings: React.FC = () => {
                         min="0"
                         max="1"
                         step="0.1"
+                        disabled={savingGeneral}
                         value={general.llm_temperature}
                         onChange={(e) => {
                           setGeneral({ ...general, llm_temperature: parseFloat(e.target.value) });
@@ -578,6 +602,7 @@ const Settings: React.FC = () => {
                       </label>
                       <input
                         type="number"
+                        disabled={savingGeneral}
                         value={general.llm_max_tokens}
                         onChange={(e) => {
                           setGeneral({
@@ -602,9 +627,9 @@ const Settings: React.FC = () => {
                         <Bot size={20} className="text-gray-600" />
                       </div>
                       <div>
-                        <h3 className="text-sm font-semibold text-gray-900">Browser Automation</h3>
+                        <h3 className="text-sm font-semibold text-gray-900">Filing mode</h3>
                         <p className="text-xs text-gray-500">
-                          OpenManus / browser-use powered submission engine
+                          Manual package export and independent receipt review
                         </p>
                       </div>
                     </div>
@@ -623,53 +648,17 @@ const Settings: React.FC = () => {
                   </div>
 
                   {automationStatus ? (
-                    <div className="grid grid-cols-2 gap-3">
-                      {[
-                        { key: 'browser_use_installed', label: 'browser-use library' },
-                        { key: 'playwright_installed', label: 'Playwright' },
-                        { key: 'chromium_available', label: 'Chromium browser' },
-                        { key: 'llm_configured', label: 'LLM API key' },
-                      ].map(({ key, label }) => (
-                        <div
-                          key={key}
-                          className={`flex items-center gap-2 p-3 rounded-lg text-sm ${
-                            automationStatus[key]
-                              ? 'bg-green-50 text-green-700 border border-green-200'
-                              : 'bg-red-50 text-red-700 border border-red-200'
-                          }`}
-                        >
-                          {automationStatus[key] ? (
-                            <CheckCircle size={14} />
-                          ) : (
-                            <XCircle size={14} />
-                          )}
-                          <span className="font-medium">{label}</span>
-                        </div>
-                      ))}
-                      <div
-                        className={`col-span-2 flex items-center gap-2 p-3 rounded-lg text-sm font-semibold ${
-                          automationStatus.ready
-                            ? 'bg-green-100 text-green-800 border border-green-300'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        {automationStatus.ready ? (
-                          <CheckCircle size={16} />
-                        ) : (
-                          <AlertTriangle size={16} />
-                        )}
-                        {automationStatus.ready
-                          ? 'Automation Ready'
-                          : 'Automation Not Ready — configure missing items above'}
-                      </div>
-                    </div>
+                    <p className="text-sm text-gray-700">
+                      Automated filing is disabled. Prepare approved packages in the workspace and
+                      have a separate administrator verify portal receipts.
+                    </p>
                   ) : automationLoading ? (
                     <div className="flex items-center justify-center py-6 text-gray-400">
                       <Loader2 size={20} className="animate-spin mr-2" /> Checking prerequisites...
                     </div>
                   ) : (
                     <p className="text-xs text-gray-400 text-center py-4">
-                      Click "Check Status" to verify automation readiness
+                      Check the filing mode before preparing a proposal
                     </p>
                   )}
                 </div>
@@ -685,7 +674,9 @@ const Settings: React.FC = () => {
                     <div className="flex justify-between p-3 bg-gray-50 rounded-lg">
                       <span className="text-gray-500">Debug Mode</span>
                       <span
-                        className={`font-medium ${general.debug ? 'text-amber-600' : 'text-green-600'}`}
+                        className={`font-medium ${
+                          general.debug ? 'text-amber-600' : 'text-green-600'
+                        }`}
                       >
                         {general.debug ? 'Enabled' : 'Disabled'}
                       </span>

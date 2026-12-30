@@ -2,8 +2,6 @@
   "exclude": [
     "node_modules",
     "dist",
-    "tests/edge",
-    "tests/functional/ingestion.test.ts",
     "tests/mocks/golden-dataset.mock.ts",
     "tests/regression",
     "tests/uat",

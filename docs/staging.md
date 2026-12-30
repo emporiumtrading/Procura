@@ -1,65 +1,33 @@
-# Staging Environment
+# Verify private staging
 
-Staging is a production-like environment for testing before release.
+## Temporary runner
 
-## Configuration
+Every PR runs the synthetic-stack job on a disposable runner. The packaged API starts in staging mode with debug disabled. HTTPS on the runner loopback address serves the packaged UI and proxies the API. Local Supabase, a captured test inbox and generated credentials isolate the exercise from real accounts. The job deletes its API, proxy and frontend containers when the script exits. The hosted runner and remaining temporary data are discarded at job end. No reusable staging address or production data is required.
 
-Set `ENVIRONMENT=staging` in your backend and use a separate Supabase project (or schema) for staging data.
+The [load rehearsal](../scripts/ci_staging.py) checks both component revisions and readiness before starting 60 batches spaced two seconds apart. Six requests start together in each batch. Each identity must receive its own profile and the right role. The officer must see the single submission, the administrator the expected opportunity, and the viewer a denial from the audit endpoint. Timeouts, identity mismatches and unexpected responses fail the job. Read staging-load.json in the synthetic-stack-images artifact for timings. The workload exercises a small dataset at a controlled rate. It does not establish production capacity or an SLA.
 
-### Backend (.env)
+The browser exercises password recovery via the local inbox and rejects reuse of the link and superseded password. A separate admin session checks the dashboard, queue and audit vault against the same signed receipt after recovery. The worker drill delivers alarm and recovery events through disposable Redis to an independent synthetic receiver. Record human acknowledgment separately, including the delivery channel and run ID.
 
-```env
-ENVIRONMENT=staging
-DEBUG=false
-LOG_LEVEL=INFO
+The separate scanner-update.json artifact records an isolated attempt to run the Compose image's vendor updater and scan an inert string. The container receives no application credentials or files. A missing, unavailable or non-current result keeps P-20 open even if the deterministic scan tests pass. A current result covers that image at that instant only. Verify continued updates on the selected host before accepting uploads.
 
-# Use a separate Supabase project for staging
-SUPABASE_URL=https://your-staging-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=<staging-service-role-key>
-SUPABASE_ANON_KEY=<staging-anon-key>
+## Approved persistent origin
 
-# Staging CORS - add your staging frontend URL
-PROCURA_ALLOWED_ORIGINS=https://staging.yourdomain.com,https://your-app-staging.vercel.app
-```
+The manual staging-origin job targets a reviewed, single-organization Compose deployment with an HTTPS proxy and same-origin `/api`. The separate preview job builds on the runner and cannot certify a deployed hostname. Neither job runs on a pull request.
 
-### Frontend (.env.staging)
+1. Verify ownership, certificate, DNS, proxy routing and the isolated identity and storage projects independently. Require reviewers for the GitHub staging environment and allow only reviewed main builds. Never use production endpoints or accounts.
+2. Build the frontend and API with `PROCURA_REVISION` equal to the full reviewed main commit SHA. Compare the actual image digests against the approved build record. Serve `/release.json` from the matching frontend and `/api/health` from the matching backend. The revision markers aid mismatch detection and do not prove artifact provenance.
+3. Use staging mode, disable debug, keep portal automation disabled and ensure the upload scanner reports current definitions. Apply the correct migration history and storage rules. Keep processor access disabled unless separately approved.
+4. In the protected staging environment set `APPROVED_STAGING_ORIGIN` and `APPROVED_AUTH_ORIGIN` to the exact HTTPS origins, without paths or trailing slashes. Use a dedicated synthetic officer account under example.com with environment secrets `E2E_USER_EMAIL` and `E2E_USER_PASSWORD`. No admin or service key is required for this job.
+5. Prepare a fresh draft owned by that officer. Set portal to fixture, opportunity reference to SYN-001 and agency to Fixture. Leave attachments and handoffs empty. Set `FIXTURE_ID` to its UUID. The browser verifies that the signed-in identity, database officer profile and owner agree. It refuses a populated draft, a different owner or an administrator account.
+6. Manually dispatch CI on reviewed main with `staging_origin` equal to the approved origin. The job requires all seven automated jobs. It checks HTTPS, CSP, JSON, healthy staging mode, matching revisions, officer sign-in, a clean synthetic text upload, reload, exact bytes and logout. The same Chromium request checks run on the loopback fixture. They reject redirects and unexpected writes and permit only one upload attempt. The browser checks the uploaded record after reload and requires a successful logout response and an absent session on a further reload. It suppresses upstream news and does not file anything. An empty input selects the older preview suite instead.
+7. Preserve the run link, operator review, tested origin, commit, image digests and result. If interrupted after upload, reconcile the draft before preparing another fixture. Keep the test document under the approved retention policy. A successful rehearsal does not approve production.
 
-```env
-VITE_SUPABASE_URL=https://your-staging-project.supabase.co
-VITE_SUPABASE_ANON_KEY=<staging-anon-key>
-VITE_API_URL=https://api-staging.yourdomain.com/api
-```
+## Isolated FreeLLMAPI rehearsal
 
-### Vercel Staging
+The Docker build job runs [the gateway rehearsal](../scripts/ci_gateway.sh) after building the API. It uses the Linux image from the [v0.16.92 upstream build](https://github.com/tashfeenahmed/freellmapi/actions/runs/52726732000/job/163186143926), pinned by digest and checked against the source revision. The launcher initializes the upstream HTTP application and a new temporary database without the dashboard setup flow or background schedulers. There is one custom model, procura-synthetic-v1. A deterministic responder supplies its answers. Both containers share one loopback interface under Docker network mode none. No host ports, permanent volumes, external inference, shared credentials or existing service are used.
 
-1. Create a separate Vercel project or use Preview deployments.
-2. For a dedicated staging URL: add a branch `staging` and deploy it, or use a custom domain.
-3. Set environment variables in Vercel → Settings → Environment Variables (scope to Preview or Staging).
+The packaged Python client exercises the real gateway with an invalid token and a valid disposable token. It checks structured readiness, scores a synthetic notice and drafts five sections. The database read and company profile are stubbed in this offline namespace. The separate browser stack checks administrator selection, credential rotation, disabled access and role denial against the temporary database. These checks cannot qualify a live processor or prove model quality.
 
-### Deployment Flow
+The gateway is off by default. Only a synthetic sandbox may set PROCURA_FREELLMAPI_SANDBOX=true. Use PROCURA_LLM_PROVIDER=freellmapi and LLM_MODEL=procura-synthetic-v1. The server also requires PROCURA_APPROVED_MODEL=freellmapi/procura-synthetic-v1 and a dedicated FREELLMAPI_API_KEY. The CI launcher supplies temporary values only. The gateway token must never be a provider credential. The client accepts only the local endpoint and the exact custom route. Production startup rejects sandbox configuration. Keep the gateway and responder in a network namespace without egress. Response checks cannot prevent a misconfigured upstream from receiving the initial request.
 
-```bash
-# Deploy to staging (e.g. from staging branch)
-git checkout staging
-git merge main
-git push origin staging
-
-# Vercel auto-deploys previews; configure staging domain if needed
-```
-
-## Differences from Production
-
-| Setting          | Staging      | Production   |
-| ---------------- | ------------ | ------------ |
-| ENVIRONMENT      | staging      | production   |
-| DEBUG            | false        | false        |
-| Required secrets | Same as prod | Same as prod |
-| API docs (/docs) | Disabled     | Disabled     |
-
-## Verification
-
-After deploying to staging:
-
-1. Run smoke tests: login, dashboard load, API health.
-2. Verify no production data is used.
-3. Test migrations on staging DB before production.
+Any future external route requires separate processor approval, an exact model, independent egress controls, a new reviewed implementation and a test budget. Do not point this rehearsal at a shared gateway. To disable it, remove approval and sandbox configuration, restore the intended provider and model in Settings and restart all workers with the same configuration. Destroy the disposable gateway along with its temporary database.

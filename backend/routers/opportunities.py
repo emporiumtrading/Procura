@@ -44,7 +44,22 @@ _NOTIFY_FIT_THRESHOLD = 70
 # Background helper: qualify new opps and send notifications
 # ─────────────────────────────────────────────────────────────────────────────
 
-async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id: str) -> None:
+async def _track_qualification(ids: list[str], actor: str, run_id: str) -> None:
+    """Complete a separate run for the asynchronous phase. Never claim a failed score succeeded."""
+    try:
+        errors = await _auto_qualify_and_notify(ids, actor)
+    except Exception as exc:
+        logger.warning("Qualification batch unavailable", kind=type(exc).__name__)
+        errors = len(ids)
+    get_supabase_client().table("discovery_runs").update({
+        "status": "failed" if errors else "success",
+        "end_time": datetime.now(timezone.utc).isoformat(),
+        "errors": errors,
+        "error_message": "Incomplete qualification" if errors else None,
+    }).eq("id", run_id).execute()
+
+
+async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id: str) -> int:
     """
     For each newly-discovered opportunity:
       1. Load company profile and run the cheap pre-filter.
@@ -57,7 +72,7 @@ async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id:
     from ..routers.company_profile import get_company_profile
 
     if not new_opp_ids:
-        return
+        return 0
 
     admin_supabase = get_supabase_client()
     profile = get_company_profile()
@@ -65,7 +80,7 @@ async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id:
     # Load all new opps in one query
     rows = admin_supabase.table("opportunities").select("*").in_("id", new_opp_ids).execute()
     opps = rows.data or []
-
+    errors = len(set(new_opp_ids) - {o["id"] for o in opps})
     for opp in opps:
         try:
             if not is_prefilter_pass(opp, profile):
@@ -80,7 +95,9 @@ async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id:
                 "urgency_score": analysis.get("urgency_score"),
                 "ai_summary": analysis.get("summary"),
             }
-            admin_supabase.table("opportunities").update(scores).eq("id", opp["id"]).execute()
+            saved = admin_supabase.table("opportunities").update(scores).eq("id", opp["id"]).execute()
+            if not saved.data:
+                raise RuntimeError("Qualification write was not acknowledged")
 
             # Notify all admin + officer users for high-fit opportunities
             if fit >= _NOTIFY_FIT_THRESHOLD:
@@ -92,12 +109,15 @@ async def _auto_qualify_and_notify(new_opp_ids: list[str], triggered_by_user_id:
                 updated_opp = {**opp, "fit_score": fit}
                 await run_pipeline(updated_opp, fit, triggered_by_user_id=triggered_by_user_id)
             except Exception as pe:
-                logger.warning("Pipeline orchestration failed", opp_id=opp["id"], error=str(pe)[:200])
+                errors += 1
+                logger.warning("Pipeline orchestration failed", opp_id=opp["id"], kind=type(pe).__name__)
 
             logger.info("Auto-qualified opportunity", opp_id=opp["id"], fit=fit)
 
         except Exception as e:
-            logger.warning("Auto-qualification failed for opportunity", opp_id=opp.get("id"), error=str(e)[:200])
+            errors += 1
+            logger.warning("Auto-qualification failed for opportunity", opp_id=opp.get("id"), kind=type(e).__name__)
+    return errors
 
 
 def _send_opportunity_notifications(supabase, opp: dict, fit_score: int) -> None:
@@ -385,6 +405,10 @@ async def trigger_sync(
                 async with connector_class(api_key=resolved_key) as connector:
                     result = await connector.run_discovery(since)
 
+                if result.get("success") is not True:
+                    raise RuntimeError("Feed unavailable")
+                if result.get("errors"):
+                    errors.append(f"{name}: partial feed")
                 opps = result.get("opportunities") or []
                 if opps:
                     # Identify which external_refs are truly new (no fit_score yet)
@@ -398,7 +422,8 @@ async def trigger_sync(
                             .execute()
                         existing_refs = {r["external_ref"] for r in (existing_rows.data or [])}
                     except Exception:
-                        pass  # pre-filter check failed — still upsert, just skip auto-qual
+                        errors.append(f"{name}: prior scores unavailable")
+                        existing_refs = set(ext_refs)
 
                     # Batch upsert by external_ref. Prefer service-role client to bypass RLS.
                     try:
@@ -421,12 +446,13 @@ async def trigger_sync(
                                 .execute()
                             all_new_ids.extend(r["id"] for r in (new_rows.data or []))
                         except Exception as e:
-                            logger.warning("Could not resolve new opportunity IDs", error=str(e)[:200])
+                            errors.append(f"{name}: qualification lookup unavailable")
+                            logger.warning("Could not resolve new opportunity IDs", kind=type(e).__name__)
 
                 run_ids.append(f"inline:{name}")
                 logger.info("Discovery sync completed", connector=name, fetched=len(opps), user_id=user["id"])
             except Exception as exc:
-                errors.append(f"{name}: {str(exc)[:120]}")
+                errors.append(f"{name}: unavailable")
                 logger.warning("Connector sync failed", connector=name, error=str(exc)[:200])
 
         # Run all connectors in parallel — reduces worst-case from 90 s to ~30 s
@@ -434,7 +460,17 @@ async def trigger_sync(
 
         # Fire auto-qualification in the background — does NOT block the response
         if all_new_ids:
-            background_tasks.add_task(_auto_qualify_and_notify, all_new_ids, user["id"])
+            all_new_ids = list(dict.fromkeys(all_new_ids))
+            run = admin_supabase.table("discovery_runs").insert({
+                "connector_name": requested or "manual_batch",
+                "run_type": "qualification",
+                "triggered_by": user["id"],
+                "status": "running",
+                "records_fetched": len(all_new_ids),
+            }).execute()
+            run_id = run.data[0]["id"]
+            background_tasks.add_task(_track_qualification, all_new_ids, user["id"], run_id)
+            run_ids.append(run_id)
             logger.info("Background auto-qualification scheduled", count=len(all_new_ids))
 
         new_count = len(all_new_ids)
@@ -442,7 +478,7 @@ async def trigger_sync(
         message = f"{base_msg}. {new_count} new opportunit{'y' if new_count == 1 else 'ies'} queued for AI scoring." if new_count else base_msg
 
         return SyncTriggerResponse(
-            success=True,
+            success=bool(run_ids) and not errors,
             message=message,
             run_ids=run_ids,
         )
@@ -475,13 +511,13 @@ async def qualify_opportunity(
         
         opportunity = opp_response.data
         
-        # Check cache unless force refresh
-        if not force_refresh and opportunity.get("fit_score") is not None:
-            return opportunity
-        
+        # Only the scoring engine can verify the current prompt, date and model.
         from ..ai.qualification import qualify_opportunity as ai_qualify
 
-        analysis = await ai_qualify(opportunity, force_refresh=force_refresh)
+        try:
+            analysis = await ai_qualify(opportunity, force_refresh=force_refresh)
+        except RuntimeError:
+            raise HTTPException(503, "Qualification unavailable. Previous scores preserved.") from None
         scores = {
             "fit_score": analysis.get("fit_score"),
             "effort_score": analysis.get("effort_score"),
@@ -492,7 +528,9 @@ async def qualify_opportunity(
         # Update opportunity with scores
         response = supabase.table("opportunities").update(scores).eq("id", opportunity_id).execute()
         
-        logger.info("Opportunity qualified", id=opportunity_id, scores=scores)
+        if not response.data:
+            raise HTTPException(503, "Qualification write unconfirmed. Reload the opportunity.")
+        logger.info("Opportunity qualified", id=opportunity_id)
         return response.data[0]
         
     except HTTPException:

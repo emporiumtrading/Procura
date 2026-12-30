@@ -41,8 +41,12 @@ def get_supabase_client() -> Client:
             logger.info("Supabase client initialized with service role key")
             return client
         except Exception as e:
-            logger.warning("Supabase service role key failed; falling back to anon key", error=str(e)[:200])
+            if settings.is_production:
+                raise RuntimeError("Service database unavailable") from None
+            logger.warning("Service client unavailable in development")
 
+    if settings.is_production:
+        raise RuntimeError("Service client required")
     if anon_key and not _is_placeholder(anon_key):
         client = create_client(settings.SUPABASE_URL, anon_key)
         logger.info("Supabase client initialized with anon key")
@@ -81,7 +85,12 @@ class DatabaseHelper:
     """Helper class for common database operations"""
     
     def __init__(self, client: Optional[Client] = None):
-        self.client = client or get_supabase_client()
+        self._client = client
+
+    @property
+    def client(self) -> Client:
+        # Importing a router must not initialize the SDK or contact a database.
+        return self._client if self._client is not None else get_supabase_client()
     
     # ===========================================
     # Opportunities

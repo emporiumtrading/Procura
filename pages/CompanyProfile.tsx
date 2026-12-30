@@ -1,3 +1,4 @@
+import type { PastPerformanceEntry, CompanyProfileData } from '../lib/contracts';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Building2,
@@ -19,35 +20,6 @@ import {
 import api from '../lib/api';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-interface PastPerformanceEntry {
-  title: string;
-  agency: string;
-  contract_number?: string;
-  value?: number;
-  period?: string;
-  description?: string;
-  naics_code?: string;
-}
-
-interface CompanyProfileData {
-  company_name: string;
-  cage_code: string;
-  uei_number: string;
-  duns_number: string;
-  naics_codes: string[];
-  certifications: string[];
-  set_aside_types: string[];
-  size_standard: string;
-  primary_location: string;
-  capabilities: string;
-  keywords: string[];
-  past_performance: PastPerformanceEntry[];
-  min_contract_value?: number;
-  max_contract_value?: number;
-  preferred_agencies: string[];
-  excluded_set_asides: string[];
-}
 
 const EMPTY_PROFILE: CompanyProfileData = {
   company_name: '',
@@ -565,27 +537,29 @@ const CompanyProfile: React.FC = () => {
           {showPpForm ? (
             <div className="border border-gray-200 rounded-lg p-4 space-y-3 bg-gray-50">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {[
-                  {
-                    key: 'title',
-                    label: 'Contract Title *',
-                    placeholder: 'Cloud Migration Support',
-                  },
-                  { key: 'agency', label: 'Agency *', placeholder: 'DoD / DISA' },
-                  {
-                    key: 'contract_number',
-                    label: 'Contract Number',
-                    placeholder: 'W52P1J-23-C-0001',
-                  },
-                  { key: 'period', label: 'Period of Performance', placeholder: '2022-2024' },
-                  { key: 'naics_code', label: 'NAICS Code', placeholder: '541512' },
-                ].map((f) => (
+                {(
+                  [
+                    {
+                      key: 'title',
+                      label: 'Contract Title *',
+                      placeholder: 'Cloud Migration Support',
+                    },
+                    { key: 'agency', label: 'Agency *', placeholder: 'DoD / DISA' },
+                    {
+                      key: 'contract_number',
+                      label: 'Contract Number',
+                      placeholder: 'W52P1J-23-C-0001',
+                    },
+                    { key: 'period', label: 'Period of Performance', placeholder: '2022-2024' },
+                    { key: 'naics_code', label: 'NAICS Code', placeholder: '541512' },
+                  ] as const
+                ).map((f) => (
                   <div key={f.key}>
                     <label className="block text-xs font-semibold text-gray-600 mb-1 uppercase tracking-wide">
                       {f.label}
                     </label>
                     <input
-                      value={(ppDraft as any)[f.key] || ''}
+                      value={ppDraft[f.key] || ''}
                       onChange={(e) => setPpDraft((d) => ({ ...d, [f.key]: e.target.value }))}
                       placeholder={f.placeholder}
                       className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"

@@ -4,10 +4,12 @@ Scores opportunities using LLM for Fit, Effort, and Urgency.
 Scores are personalized against the saved company profile when one exists.
 """
 from typing import Dict, Optional
-from datetime import datetime, date
+import hashlib
+import math
+from datetime import datetime, timezone
 import structlog
 
-from .llm_client import LLMClient, get_llm_client
+from .llm_client import get_llm_client
 from ..database import get_supabase_client
 
 logger = structlog.get_logger()
@@ -217,7 +219,8 @@ def _build_prompt(opportunity: Dict, profile: dict) -> str:
     # Past performance summary (top 3 entries)
     pp = profile.get("past_performance", [])[:3]
     pp_summary = "; ".join(
-        f"{e.get('title','?')} ({e.get('agency','?')}, ${e.get('value',0):,.0f})"
+        f"{e.get('title','?')} ({e.get('agency','?')})" +
+        (f" ${e['value']:,.0f}" if e.get("value") is not None else "")
         for e in pp if isinstance(e, dict)
     ) or "None on file"
 
@@ -257,6 +260,20 @@ def _build_prompt(opportunity: Dict, profile: dict) -> str:
 # Main qualification function
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _checked_scores(response):
+    if not isinstance(response, dict):
+        raise ValueError("Missing qualification")
+    result = dict(response)
+    for key in ("fit_score", "effort_score", "urgency_score"):
+        score = response.get(key)
+        if type(score) not in (float, int) or not math.isfinite(score) or not 0 <= score <= 100:
+            raise ValueError("Invalid qualification score")
+        result[key] = int(score)
+    if "summary" in result and not isinstance(result["summary"], str):
+        raise ValueError("Invalid qualification summary")
+    return result
+
+
 async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) -> Dict:
     """
     Qualify an opportunity using AI analysis.
@@ -268,47 +285,32 @@ async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) ->
     supabase = get_supabase_client()
     opp_id = opportunity.get("id")
 
-    # Check cache unless force refresh
-    if not force_refresh and opp_id:
-        try:
-            cache = supabase.table("llm_cache").select("response").eq("opportunity_id", opp_id).execute()
-            if cache.data:
-                logger.info("Using cached qualification", opportunity_id=opp_id)
-                return cache.data[0]["response"]
-        except Exception as e:
-            logger.warning("LLM cache unavailable; continuing without cache", error=str(e)[:200])
-
-    # Days until due (for fallback urgency score)
-    due_date = opportunity.get("due_date")
-    if isinstance(due_date, str):
-        try:
-            due_date = datetime.strptime(due_date, "%Y-%m-%d").date()
-        except Exception:
-            due_date = None
-    days_until_due = (due_date - date.today()).days if due_date else 30
-
-    # Load company profile for personalized scoring
-    profile = get_company_profile()
-
-    # Build the prompt
-    prompt = _build_prompt(opportunity, profile)
-
     try:
+        profile = get_company_profile()
+        today = datetime.now(timezone.utc).date().isoformat()
+        prompt = f"Evaluation date (UTC): {today}\n" + _build_prompt(opportunity, profile)
         llm = get_llm_client()
-        result = await llm.analyze_json(prompt)
+        prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
+        if opp_id and not force_refresh:
+            try:
+                cache = (supabase.table("llm_cache").select("response")
+                         .eq("opportunity_id", opp_id).eq("prompt_hash", prompt_hash)
+                         .eq("provider", llm.provider).eq("model", llm.model)
+                         .order("created_at", desc=True).limit(1).execute())
+                if cache.data:
+                    record = _checked_scores(cache.data[0]["response"])
+                    record["_personalized"] = bool(profile and profile.get("company_name"))
+                    logger.info("Using cached qualification", opportunity_id=opp_id, model=llm.model)
+                    return record
+            except Exception as exc:
+                logger.warning("Skipping unusable score cache", kind=type(exc).__name__)
 
-        # Clamp scores to [0, 100]
-        for key in ("fit_score", "effort_score", "urgency_score"):
-            if key in result:
-                result[key] = max(0, min(100, int(result[key])))
-
+        result = _checked_scores(await llm.analyze_json(prompt))
         # Tag whether personalized scoring was used
         result["_personalized"] = bool(profile and profile.get("company_name"))
 
         # Cache result
         if opp_id:
-            import hashlib
-            prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
             try:
                 supabase.table("llm_cache").insert({
                     "opportunity_id": opp_id,
@@ -318,7 +320,7 @@ async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) ->
                     "response": result,
                 }).execute()
             except Exception as e:
-                logger.warning("Failed to write llm_cache; continuing", error=str(e)[:200])
+                logger.warning("Score cache write failed", kind=type(e).__name__)
 
         logger.info(
             "Opportunity qualified",
@@ -329,11 +331,5 @@ async def qualify_opportunity(opportunity: Dict, force_refresh: bool = False) ->
         return result
 
     except Exception as e:
-        logger.error("Qualification failed", opportunity_id=opp_id, error=str(e))
-        return {
-            "fit_score": 50,
-            "effort_score": 50,
-            "urgency_score": max(0, min(100, 100 - days_until_due * 3)),
-            "summary": "AI qualification unavailable — scores are estimates.",
-            "reasoning": {"error": str(e)},
-        }
+        logger.error("Qualification unavailable", opportunity_id=opp_id, kind=type(e).__name__)
+        raise RuntimeError("AI qualification unavailable. No score recorded.") from None

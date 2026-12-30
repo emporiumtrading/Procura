@@ -52,3 +52,20 @@ celery_app.conf.beat_schedule = {
         "schedule": 86400.0,  # 24 hours
     },
 }
+
+# Record completed, non-partial jobs. A separate endpoint can be monitored without
+# preventing operator access when a scheduled source is down.
+from celery.signals import task_postrun
+
+
+@task_postrun.connect
+def record_job(sender=None, args=None, state=None, retval=None, **kwargs):
+    if state != "SUCCESS" or not isinstance(retval, dict) or retval.get("success") is not True:
+        return
+    import time
+    import redis
+    for key, job in celery_app.conf.beat_schedule.items():
+        if sender.name == job["task"] and list(args or []) == job.get("args", []):
+            redis.from_url(settings.REDIS_URL, socket_timeout=2).set(
+                "procura:last-good:" + key, str(time.time()), ex=int(job["schedule"] * 2 + 600)
+            )

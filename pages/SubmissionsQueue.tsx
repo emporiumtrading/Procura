@@ -70,8 +70,8 @@ const SubmissionsQueue: React.FC = () => {
       return;
     }
 
-    const list = response.data?.data ?? [];
-    const mapped = list.map((sub: any) => ({
+    const list = Array.isArray(response.data) ? response.data : [];
+    const mapped = list.map((sub) => ({
       id: sub.id,
       title: sub.title ?? 'Untitled Submission',
       opportunityRef: sub.opportunity?.external_ref ?? sub.opportunity?.id ?? 'N/A',

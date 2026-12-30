@@ -105,14 +105,6 @@ async def _test_usaspending_connection() -> tuple[bool, str]:
     return True, f"USAspending reachable ({count} records returned)"
 
 
-async def _test_generic_portal(portal_url: str) -> tuple[bool, str]:
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        response = await client.get(portal_url)
-    if response.status_code >= 400:
-        return False, f"Portal URL test failed with status {response.status_code}"
-    return True, f"Portal reachable (status {response.status_code})"
-
-
 async def _run_connector_test(connector: dict, credentials: dict) -> tuple[bool, int, str]:
     name = (connector.get("name") or "").strip().lower()
 
@@ -135,19 +127,11 @@ async def _run_connector_test(connector: dict, credentials: dict) -> tuple[bool,
             ok, message = await _test_usaspending_connection()
             return ok, status.HTTP_502_BAD_GATEWAY if not ok else status.HTTP_200_OK, message
 
-        portal_url = connector.get("portal_url")
-        if isinstance(portal_url, str) and portal_url.startswith(("http://", "https://")):
-            ok, message = await _test_generic_portal(portal_url)
-            return ok, status.HTTP_502_BAD_GATEWAY if not ok else status.HTTP_200_OK, message
-
-        return False, status.HTTP_400_BAD_REQUEST, (
-            "No test strategy available for this connector. "
-            "Set a known connector name (sam, govcon, usaspending) or a valid portal_url."
-        )
+        return False, status.HTTP_400_BAD_REQUEST, "Only named discovery providers can be tested."
     except httpx.TimeoutException:
         return False, status.HTTP_504_GATEWAY_TIMEOUT, "Connector test timed out."
-    except httpx.HTTPError as exc:
-        return False, status.HTTP_502_BAD_GATEWAY, f"Connector test failed: {str(exc)[:200]}"
+    except httpx.HTTPError:
+        return False, status.HTTP_502_BAD_GATEWAY, "Connector unavailable"
 
 
 @router.get("", response_model=ConnectorListResponse)
