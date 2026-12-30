@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test('query flags cannot unlock the workspace', async ({ page }) => {
   await page.goto('/?e2e=1#/workspace/example');
@@ -21,18 +21,7 @@ test('failed sign-in leaves the login form visible', async ({ page }) => {
 });
 
 test('filing failure, recovery and receipt state survive reload', async ({ page }) => {
-  const user = { id: 'officer', aud: 'authenticated', email: 'pilot@example.invalid' };
-  await page.addInitScript((user) => {
-    const session = {
-      user,
-      access_token: 'local-synthetic',
-      refresh_token: 'local-only',
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
-      token_type: 'bearer',
-    };
-    localStorage.setItem('procura-auth-token', JSON.stringify(session));
-  }, user);
-  await page.route('**/auth/v1/**', (route) => route.fulfill({ json: user }));
+  const user = await workspaceAccount(page);
   let state = '';
   let requests = 0;
   await page.route('**/api/**', (route) => {
@@ -87,4 +76,87 @@ test('recovery targets the reset form on the same origin', async ({ page }) => {
   await page.getByRole('button', { name: 'Send Reset Link' }).click();
   await expect(page.getByText('Password reset email sent!')).toBeVisible();
   expect(redirect).toBe(new URL(page.url()).origin + '/#/reset-password');
+});
+
+async function workspaceAccount(page: Page) {
+  const user = { id: 'officer', aud: 'authenticated', email: 'pilot@example.invalid' };
+  await page.addInitScript((user) => {
+    const session = {
+      user,
+      access_token: 'local-synthetic',
+      refresh_token: 'local-only',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: 'bearer',
+    };
+    localStorage.setItem('procura-auth-token', JSON.stringify(session));
+  }, user);
+  await page.route('**/auth/v1/**', (route) => route.fulfill({ json: user }));
+  return user;
+}
+
+for (const outcome of ['HTML fallback', 'wrong digest', 'other submission', 'pending scan']) {
+  test(`an upload with ${outcome} stops the batch without replay`, async ({ page }) => {
+    const user = await workspaceAccount(page);
+    let writes = 0;
+    await page.route('**/api/**', (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/users/me')) {
+        return route.fulfill({ json: { data: { ...user, role: 'contract_officer' } } });
+      }
+      if (path.endsWith('/submissions/example/files')) {
+        writes++;
+        if (outcome === 'HTML fallback') {
+          return route.fulfill({ contentType: 'text/html', body: '<html></html>' });
+        }
+        return route.fulfill({
+          status: 201,
+          json: {
+            id: 'file',
+            submission_id: outcome === 'other submission' ? 'other' : 'example',
+            file_size: 3,
+            scan_status: outcome === 'pending scan' ? 'pending' : 'clean',
+            content_sha256:
+              outcome === 'wrong digest'
+                ? '0'.repeat(64)
+                : 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+          },
+        });
+      }
+      const data = { id: 'example', title: 'Fixture', files: [], tasks: [], status: 'draft' };
+      return route.fulfill({ json: { data } });
+    });
+    await page.goto('/#/workspace/example');
+    const file = { name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('abc') };
+    await page.locator('input[type=file]').setInputFiles([file, { ...file, name: 'two.txt' }]);
+    await expect(page.getByText(/Upload unconfirmed/)).toBeVisible();
+    expect(writes).toBe(1);
+  });
+}
+
+test('the browser blocks a package whose bytes differ from the handoff', async ({ page }) => {
+  const user = await workspaceAccount(page);
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/users/me')) {
+      return route.fulfill({ json: { data: { ...user, role: 'contract_officer' } } });
+    }
+    if (path.endsWith('/package')) {
+      return route.fulfill({ contentType: 'application/zip', body: 'different bytes' });
+    }
+    const data = {
+      id: 'example',
+      title: 'Fixture',
+      files: [],
+      tasks: [],
+      status: 'approved',
+      handoffs: [{ state: 'prepared', id: 'job', package_sha256: 'b'.repeat(64) }],
+    };
+    return route.fulfill({ json: { data } });
+  });
+  await page.goto('/#/workspace/example');
+  await page.getByRole('button', { name: 'Download package' }).click();
+  await expect(page.getByText(/does not match the recorded SHA-256/)).toBeVisible();
+  expect(downloads).toBe(0);
 });

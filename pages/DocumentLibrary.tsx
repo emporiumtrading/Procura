@@ -101,7 +101,7 @@ const DocumentLibrary = () => {
 
       const result = await api.uploadDocument(formData);
       if (result.error || !result.data?.id || result.data.scan_status !== 'clean') {
-        setError('Upload unconfirmed. Check the library and scanner before retrying.');
+        setError(result.error || 'Upload unconfirmed. Check the library before retrying.');
         return;
       }
       setError(null);

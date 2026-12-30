@@ -15,6 +15,11 @@ interface APIResponse<T> {
   checks?: unknown[];
 }
 
+async function fileDigest(file: Blob) {
+  const bytes = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 class ProcuraAPI {
   private token: string | null = null;
 
@@ -523,35 +528,46 @@ class ProcuraAPI {
     });
   }
 
-  async downloadAttachment(id: string, fileId: string, name: string) {
-    const response = await fetch(API_BASE + '/submissions/' + id + '/files/' + fileId, {
+  private async downloadVerified(path: string, name: string, mime: string, digest: string) {
+    if (!this.token || !/^[a-f0-9]{64}$/.test(digest)) {
+      throw new Error('Download blocked. Refresh and verify access and file details.');
+    }
+    const response = await fetch(API_BASE + path, {
       headers: { Authorization: 'Bearer ' + this.token },
       cache: 'no-store',
       redirect: 'error',
+      signal: AbortSignal.timeout(120_000),
     });
-    if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream') {
+    if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== mime) {
       throw new Error('Download blocked. Check access and file verification.');
     }
+    const blob = await response.blob();
+    if ((await fileDigest(blob)) !== digest) {
+      throw new Error('Download blocked. The file does not match the recorded SHA-256.');
+    }
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(await response.blob());
+    link.href = URL.createObjectURL(blob);
     link.download = name.replace(/[^a-zA-Z0-9_.-]/g, '_');
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
-  async exportPackage(id: string) {
-    const response = await fetch(API_BASE + '/submissions/' + id + '/package', {
-      headers: { Authorization: 'Bearer ' + this.token },
-      cache: 'no-store',
-    });
-    if (!response.ok || !response.headers.get('content-type')?.includes('application/zip')) {
-      throw new Error('Download blocked. Check the package state and preparer account.');
-    }
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(await response.blob());
-    link.download = 'proposal-' + id + '.zip';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  async downloadAttachment(id: string, fileId: string, name: string, digest: string) {
+    return this.downloadVerified(
+      `/submissions/${id}/files/${fileId}`,
+      name,
+      'application/octet-stream',
+      digest
+    );
+  }
+
+  async exportPackage(id: string, digest: string) {
+    return this.downloadVerified(
+      `/submissions/${id}/package`,
+      `proposal-${id}.zip`,
+      'application/zip',
+      digest
+    );
   }
 
   async saveSections(id: string, version: number, sections: Record<string, unknown>) {
@@ -593,44 +609,56 @@ class ProcuraAPI {
     return this.request<any>('GET', `/documents/${id}`);
   }
 
+  private async uploadVerified(path: string, body: FormData, submissionId?: string) {
+    const file = body.get('file');
+    const token = this.token;
+    if (!token || !(file instanceof File) || !file.size || file.size > 50 * 1024 * 1024) {
+      return { error: 'Sign in and select a nonempty file up to 50 MB.', data: null };
+    }
+    const error = 'Upload unconfirmed. Refresh and check the file list before retrying.';
+    try {
+      const digest = await fileDigest(file);
+      if (token !== this.token) return { error: 'Session changed. Please sign in.', data: null };
+      const response = await fetch(API_BASE + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(120_000),
+      });
+      const mime = response.headers.get('content-type')?.split(';')[0];
+      if (mime !== 'application/json') return { error, data: null };
+      const data = await response.json();
+      if (
+        response.status !== 201 ||
+        typeof data?.id !== 'string' ||
+        !data.id ||
+        data.scan_status !== 'clean' ||
+        data.content_sha256 !== digest ||
+        data.file_size !== file.size ||
+        (submissionId && data.submission_id !== submissionId)
+      ) {
+        const detail = response.status >= 400 && response.status < 500 && data?.detail;
+        return { error: typeof detail === 'string' ? detail : error, data: null };
+      }
+      return { data, error: null };
+    } catch {
+      return { error, data: null };
+    }
+  }
+
+  async uploadSubmissionFile(id: string, file: File) {
+    const body = new FormData();
+    body.append('file', file);
+    return this.uploadVerified(`/submissions/${id}/files`, body, id);
+  }
+
   async uploadDocument(formData: FormData) {
-    const headers: Record<string, string> = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-    const response = await fetch(`${API_BASE}/documents`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return {
-        error: data?.detail || data?.message || `Upload failed (${response.status})`,
-        data: null,
-      };
-    }
-    return { data, error: null };
+    return this.uploadVerified('/documents', formData);
   }
 
   async uploadDocumentVersion(documentId: string, formData: FormData) {
-    const headers: Record<string, string> = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-    const response = await fetch(`${API_BASE}/documents/${documentId}/new-version`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return {
-        error: data?.detail || data?.message || `Upload failed (${response.status})`,
-        data: null,
-      };
-    }
-    return { data, error: null };
+    return this.uploadVerified(`/documents/${documentId}/new-version`, formData);
   }
 
   async updateDocument(id: string, data: Record<string, any>) {

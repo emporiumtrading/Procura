@@ -32,5 +32,6 @@ it('prevents silent overwrites of a stale proposal', async () => {
 
 it('refuses to download a JSON error as an approved archive', async () => {
   transport.mockResolvedValue(json({ status: 'failed' }));
-  await expect(api.exportPackage('s')).rejects.toThrow(/blocked/);
+  api.setToken('synthetic');
+  await expect(api.exportPackage('s', 'a'.repeat(64))).rejects.toThrow(/blocked/);
 });

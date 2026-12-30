@@ -293,9 +293,9 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def browser_check(account, sid=None, model=None, library_only=False):
+def browser_check(account, sid=None, model=None, library_only=False, package_sha=None):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
-        "libraryOnly":library_only,
+        "libraryOnly":library_only, "packageSha":package_sha,
         "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
 
 
@@ -429,6 +429,8 @@ def main():
     process = launch()
     try:
         assert call("GET",path+"/package",officer).content == package
+        wait_route(True)
+        browser_check(users["officer"], sid=handoff["submission_id"], package_sha=handoff["package_sha256"])
         # Observe the existing portal record, never repeat a portal action.
         evidence, = portal.entries
         assert handoff["package_sha256"] == evidence["package_sha256"]

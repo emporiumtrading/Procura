@@ -39,6 +39,7 @@ type SubmissionFile = {
   file_type?: string | null;
   storage_path: string;
   scan_status?: string | null;
+  content_sha256?: string | null;
   created_at?: string | null;
 };
 
@@ -202,7 +203,9 @@ const SubmissionWorkspace: React.FC = () => {
     setIsSubmitting(true);
     setError(null);
     try {
-      if (action === 'export') return await api.exportPackage(submissionId);
+      if (action === 'export') {
+        return await api.exportPackage(submissionId, handoff?.package_sha256 ?? '');
+      }
       if (action === 'receipt' && handoff) {
         const reference = window.prompt(
           handoff.state === 'prepared'
@@ -245,33 +248,15 @@ const SubmissionWorkspace: React.FC = () => {
       setError(null);
 
       try {
-        const apiBase = import.meta.env.VITE_API_URL || '/api';
-        for (let i = 0; i < files.length; i++) {
-          const formData = new FormData();
-          formData.append('file', files[i]);
-
-          const headers: Record<string, string> = {};
-          const token = api.getToken();
-          if (token) {
-            headers['Authorization'] = `Bearer ${token}`;
-          }
-
-          const response = await fetch(`${apiBase}/submissions/${submissionId}/files`, {
-            method: 'POST',
-            headers,
-            body: formData,
-          });
-
-          if (!response.ok) {
-            const errData = await response.json().catch(() => null);
-            throw new Error(
-              errData?.detail || `Upload failed for ${files[i].name} (status ${response.status})`
-            );
-          }
+        for (const file of Array.from(files)) {
+          const result = await api.uploadSubmissionFile(submissionId, file);
+          if (result.error) throw new Error(result.error);
         }
         await loadSubmission();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'File upload failed');
+        // Earlier files in a batch may already be stored. Never replay the batch.
+        await loadSubmission();
+        setError(err instanceof Error ? err.message : 'Upload unconfirmed. Check the file list.');
       } finally {
         setIsUploading(false);
         if (fileInputRef.current) {
@@ -891,7 +876,12 @@ const SubmissionWorkspace: React.FC = () => {
                       onClick={() => {
                         setError(null);
                         api
-                          .downloadAttachment(submissionId, doc.id, doc.file_name)
+                          .downloadAttachment(
+                            submissionId,
+                            doc.id,
+                            doc.file_name,
+                            doc.content_sha256 ?? ''
+                          )
                           .catch(() => setError('Unable to download this verified attachment.'));
                       }}
                       className="p-1.5 hover:bg-gray-100 rounded-lg disabled:opacity-40"

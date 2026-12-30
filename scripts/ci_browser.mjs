@@ -2,7 +2,7 @@
 import { URL } from 'node:url';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { env, stdout } from 'node:process';
@@ -90,6 +90,16 @@ try {
     }
     if (account.sid) {
       await page.goto(root + '/#/workspace/' + account.sid);
+      if (account.packageSha) {
+        const file = page.waitForEvent('download');
+        await submit('Download package');
+        const archive = await file;
+        assert.equal(archive.suggestedFilename(), 'proposal-' + account.sid + '.zip');
+        assert.equal(createHash('sha256').update(readFileSync(await archive.path())).digest('hex'), account.packageSha);
+        assert.deepEqual(errors, []);
+        stdout.write('PASS browser exported the byte-identical approved package after container restart\n');
+        return;
+      }
       await page.getByText('No documents uploaded yet.').waitFor();
       const body = Buffer.from('Synthetic proposal exhibit');
       const path = root + '/api/submissions/' + account.sid + '/files';
