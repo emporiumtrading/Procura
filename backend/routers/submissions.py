@@ -773,7 +773,7 @@ async def generate_proposal_section(
     submission_id: str,
     req: GenerateSectionRequest,
     supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_officer),
 ):
     """
     (Re)generate a single proposal section using AI.
@@ -790,7 +790,7 @@ async def generate_proposal_section(
 
     submission = (
         supabase.table("submissions")
-        .select("id, owner_id, opportunity_id, proposal_sections")
+        .select("id, owner_id, opportunity_id, proposal_sections, package_version")
         .eq("id", submission_id)
         .single()
         .execute()
@@ -818,19 +818,15 @@ async def generate_proposal_section(
     except Exception as e:
         logger.error("Section generation failed", section=req.section, error=str(e))
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"AI generation failed: {str(e)[:200]}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI generation unavailable. Previous proposal preserved.",
         )
 
-    # Persist the generated section into submissions.proposal_sections (JSONB column).
-    try:
-        existing_sections = submission.data.get("proposal_sections") or {}
-        existing_sections[req.section] = {"content": content, "status": "generated"}
-        supabase.table("submissions").update(
-            {"proposal_sections": existing_sections}
-        ).eq("id", submission_id).execute()
-    except Exception:
-        raise HTTPException(409, "Unable to save proposal. Check the filing state.") from None
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(503, "Empty proposal response. Previous proposal preserved.")
+    sections = dict(submission.data.get("proposal_sections") or {})
+    sections[req.section] = {"content": content, "status": "generated"}
+    save_sections(submission_id, submission.data["package_version"], sections, supabase, user)
 
     logger.info("Proposal section generated", submission_id=submission_id, section=req.section)
     return {"section": req.section, "content": content, "status": "generated"}
@@ -841,11 +837,11 @@ async def generate_full_proposal(
     submission_id: str,
     req: GenerateProposalRequest,
     supabase: Client = Depends(get_request_supabase),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_officer),
 ):
     """
     Generate all (or selected) proposal sections in one call.
-    Sections are generated sequentially and persisted as they complete.
+    Persist only a complete response at the requested revision.
     Returns a map of section → {content, status}.
     """
     from ..ai.proposal_generator import generate_full_proposal as _gen_full, SECTION_NAMES
@@ -853,7 +849,7 @@ async def generate_full_proposal(
 
     submission = (
         supabase.table("submissions")
-        .select("id, owner_id, opportunity_id")
+        .select("id, owner_id, opportunity_id, proposal_sections, package_version")
         .eq("id", submission_id)
         .single()
         .execute()
@@ -882,17 +878,14 @@ async def generate_full_proposal(
     except Exception as e:
         logger.error("Full proposal generation failed", submission_id=submission_id, error=str(e))
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"AI generation failed: {str(e)[:200]}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI generation unavailable. Previous proposal preserved.",
         )
 
-    # Persist all sections
-    try:
-        supabase.table("submissions").update(
-            {"proposal_sections": results}
-        ).eq("id", submission_id).execute()
-    except Exception:
-        raise HTTPException(409, "Unable to save proposal. Check the filing state.") from None
+    if not results or any(results.get(k, {}).get("status") != "generated" for k in target_sections):
+        raise HTTPException(503, "Incomplete proposal. Previous proposal preserved.")
+    sections = {**(submission.data.get("proposal_sections") or {}), **results}
+    save_sections(submission_id, submission.data["package_version"], sections, supabase, user)
 
     logger.info("Full proposal generated", submission_id=submission_id, sections=list(results.keys()))
     return {"sections": results, "status": "complete"}

@@ -1,3 +1,5 @@
+> Historical reference. The [pilot requirements](PRD.md) and [operating guide](docs/PILOT.md) supersede the release assumptions below.
+
 # Procura Ops - Quick Start Guide
 
 ## Prerequisites

@@ -149,3 +149,30 @@ def test_queue_projection_matches_query():
                 opportunity=dict(id="opp", title="title", external_ref="T", agency="Test"),
                 owner=dict(id="owner", email="test@example.invalid", full_name=None))
     assert SubmissionListResponse(success=True, data=[item], total=1).data[0].opportunity.external_ref == "T"
+
+
+@pytest.mark.asyncio
+async def test_incomplete_generation_keeps_reviewed_content():
+    from backend.routers.submissions import generate_full_proposal as generate
+    from fastapi import HTTPException
+    db = MagicMock()
+    table = db.table.return_value
+    table.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {
+        "owner_id": "officer", "opportunity_id": "opp", "package_version": 1}
+    with patch("backend.routers.company_profile.get_company_profile", return_value={}), \
+         patch("backend.ai.proposal_generator.generate_full_proposal",
+               new=AsyncMock(return_value={"cover_letter": {"status": "error"}})):
+        with pytest.raises(HTTPException) as exc:
+            await generate("s", NS(provider=None, sections=["cover_letter"]), db,
+                           {"id": "officer", "role": "contract_officer"})
+        assert exc.value.status_code == 503
+        table.update.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unknown_portal_is_never_contacted():
+    from backend.routers.connectors import _run_connector_test
+    with patch("httpx.AsyncClient") as http:
+        result = await _run_connector_test({"name": "unapproved", "portal_url": "https://example.invalid"}, {})
+        assert result[0] is False
+        http.assert_not_called()

@@ -1,3 +1,5 @@
+> Historical reference. The [pilot requirements](PRD.md) and [operating guide](docs/PILOT.md) supersede the release assumptions below.
+
 # Deployment Guide
 
 Reference for deploying Procura to production. See [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for the step-by-step checklist.

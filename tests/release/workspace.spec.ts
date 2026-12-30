@@ -74,3 +74,17 @@ test('filing failure, recovery and receipt state survive reload', async ({ page 
   }
   expect(requests).toBe(1);
 });
+
+test('recovery targets the reset form on the same origin', async ({ page }) => {
+  let redirect = '';
+  await page.route('**/auth/v1/recover**', (route) => {
+    redirect = new URL(route.request().url()).searchParams.get('redirect_to') || '';
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/');
+  await page.getByText('Forgot password?').click();
+  await page.getByPlaceholder('Email address').fill('fixture@example.invalid');
+  await page.getByRole('button', { name: 'Send Reset Link' }).click();
+  await expect(page.getByText('Password reset email sent!')).toBeVisible();
+  expect(redirect).toBe(new URL(page.url()).origin + '/#/reset-password');
+});

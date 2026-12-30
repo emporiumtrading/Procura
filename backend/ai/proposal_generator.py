@@ -252,7 +252,7 @@ async def generate_full_proposal(
             text = await generate_section(section, opportunity, profile, provider=provider)
             results[section] = {"content": text, "status": "generated"}
         except Exception as e:
-            logger.warning("Failed to generate section", section=section, error=str(e)[:200])
-            results[section] = {"content": "", "status": "error", "error": str(e)[:200]}
+            logger.warning("Failed to generate section", section=section, kind=type(e).__name__)
+            results[section] = {"content": "", "status": "error", "error": "Generation unavailable"}
 
     return results

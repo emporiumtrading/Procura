@@ -1,3 +1,5 @@
+> Historical reference. The [pilot requirements](PRD.md) and [operating guide](docs/PILOT.md) supersede the release assumptions below.
+
 # Production Deployment Checklist
 
 ## ✅ Pre-Deployment (Complete)

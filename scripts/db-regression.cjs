@@ -98,7 +98,8 @@ async function main() {
   const prepare=`select (prepare_filing('${id}',3,'${digest}','${owner}')).id`;
   await denied(prepare,/insufficient_privilege|permission denied/);
   await exec('reset role; set role service_role');
-  const hid=await scalar(prepare);
+  const [hid,concurrent]=await Promise.all([scalar(prepare),scalar(prepare)]);
+  assert.equal(concurrent,hid);
   await denied(addFile,/Frozen filing/);
   assert.equal(await scalar(prepare),hid);
   await asUser(owner);

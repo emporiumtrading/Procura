@@ -124,9 +124,14 @@ async def run_pipeline(
             from ..database import get_supabase_client
             sections = await generate_full_proposal(opportunity, profile)
             db = get_supabase_client()
-            db.table("submissions").update(
+            if not sections or any(v.get("status") != "generated" or not v.get("content", "").strip()
+                                   for v in sections.values()):
+                raise RuntimeError("Incomplete proposal")
+            saved = db.table("submissions").update(
                 {"proposal_sections": sections}
-            ).eq("id", submission_id).execute()
+            ).eq("id", submission_id).eq("package_version", 1).eq("approval_status", "pending").execute()
+            if not saved.data:
+                raise RuntimeError("Draft changed during generation")
 
             result["actions"].append({"type": "proposal_generated", "submission_id": submission_id})
             logger.info("Pipeline: proposal auto-generated", opp_id=opp_id, submission_id=submission_id)
@@ -150,7 +155,7 @@ async def _auto_create_submission(opportunity: dict, user_id: Optional[str]) -> 
         # Check if a submission already exists for this opportunity
         existing = db.table("submissions").select("id").eq("opportunity_id", opp_id).execute()
         if existing.data:
-            return existing.data[0]["id"]  # already pursued
+            return None  # never overwrite an existing pursuit on a retry
 
         # Find the first admin/officer to assign as owner
         owner_id = user_id
