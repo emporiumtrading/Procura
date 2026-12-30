@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 from uuid import UUID
+from scripts.ci_backup import seal, check_copy
 
 from backend.automation.submission_engine import build_package, receipt_event
 from backend.security.audit import verify_audit_log
@@ -41,7 +42,7 @@ def snapshot(sql, read_object):
         assert len(data) == int(size) and hashlib.sha256(data).hexdigest() == digest
         objects[path] = data
     assert len(objects) == 3
-    return archive, objects
+    return seal(os.environ["RUNNER_TEMP"], archive, objects)
 
 
 def restored(statement):
@@ -54,7 +55,11 @@ def restored(statement):
 def recover(sql, backup, users, event, ledger):
     require_lab()
     started = time.monotonic()
-    archive, objects = backup
+    path, recovery_key = backup
+    try:
+        archive, objects = check_copy(path, recovery_key)
+    finally:
+        path.unlink(missing_ok=True)
     sql("create database " + DB + " template template0")
     # Restore only fixture user IDs. Sessions, keys and password data never enter the dump.
     ids = {name: str(UUID(user["id"])) for name, user in users.items()}
@@ -93,6 +98,12 @@ def recover(sql, backup, users, event, ledger):
         assert restored(access + "select count(*) from submissions") == visible
     assert restored("select count(*) from approval_workflows where status='approved'") == "2"
     assert restored("select count(*) from audit_logs") == "0"
+    assert restored("""select count(*) from pg_trigger where not tgisinternal
+        and tgenabled='O' and tgname in ('preserve_attachment','preserve_library')""") == "2"
+    for table in ("document_library", "submission_files"):
+        assert restored(f"""select has_table_privilege('service_role','public.{table}','DELETE')
+             or has_table_privilege('service_role','public.{table}','TRUNCATE')""") == "f"
+    print("PASS recovered attachment and library retention controls")
     assert restored("select count(*) from activity_logs where action='archive'") == "1"
     rows = restored(OBJECTS).splitlines()
     assert len(rows) == len(objects)

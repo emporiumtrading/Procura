@@ -163,6 +163,9 @@ jobs:
           ENVIRONMENT: test
         run: python -m pytest backend/tests/ -v --tb=short
 
+      - name: Check disposable encrypted recovery files
+        run: python scripts/ci_backup.py
+
       - name: Rehearse scheduler messages and worker recovery
         timeout-minutes: 3
         env:

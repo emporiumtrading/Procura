@@ -1,65 +1,11 @@
-# Staging Environment
+# Verify a synthetic staging origin
 
-Staging is a production-like environment for testing before release.
+The manual staging-origin job targets a reviewed, single-organization Compose deployment with an HTTPS proxy and same-origin `/api`. The separate preview job builds on the runner and cannot certify a deployed hostname. Neither job runs on a pull request.
 
-## Configuration
-
-Set `ENVIRONMENT=staging` in your backend and use a separate Supabase project (or schema) for staging data.
-
-### Backend (.env)
-
-```env
-ENVIRONMENT=staging
-DEBUG=false
-LOG_LEVEL=INFO
-
-# Use a separate Supabase project for staging
-SUPABASE_URL=https://your-staging-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=<staging-service-role-key>
-SUPABASE_ANON_KEY=<staging-anon-key>
-
-# Staging CORS - add your staging frontend URL
-PROCURA_ALLOWED_ORIGINS=https://staging.yourdomain.com,https://your-app-staging.vercel.app
-```
-
-### Frontend (.env.staging)
-
-```env
-VITE_SUPABASE_URL=https://your-staging-project.supabase.co
-VITE_SUPABASE_ANON_KEY=<staging-anon-key>
-VITE_API_URL=https://api-staging.yourdomain.com/api
-```
-
-### Vercel Staging
-
-1. Create a separate Vercel project or use Preview deployments.
-2. For a dedicated staging URL: add a branch `staging` and deploy it, or use a custom domain.
-3. Set environment variables in Vercel → Settings → Environment Variables (scope to Preview or Staging).
-
-### Deployment Flow
-
-```bash
-# Deploy to staging (e.g. from staging branch)
-git checkout staging
-git merge main
-git push origin staging
-
-# Vercel auto-deploys previews; configure staging domain if needed
-```
-
-## Differences from Production
-
-| Setting          | Staging      | Production   |
-| ---------------- | ------------ | ------------ |
-| ENVIRONMENT      | staging      | production   |
-| DEBUG            | false        | false        |
-| Required secrets | Same as prod | Same as prod |
-| API docs (/docs) | Disabled     | Disabled     |
-
-## Verification
-
-After deploying to staging:
-
-1. Run smoke tests: login, dashboard load, API health.
-2. Verify no production data is used.
-3. Test migrations on staging DB before production.
+1. Verify ownership, certificate, DNS, proxy routing and the isolated identity and storage projects independently. Require reviewers for the GitHub staging environment and allow only reviewed main builds. Never use production endpoints or accounts.
+2. Build the frontend and API with `PROCURA_REVISION` equal to the full reviewed main commit SHA. Compare the actual image digests against the approved build record. Serve `/release.json` from the matching frontend and `/api/health` from the matching backend. The revision markers aid mismatch detection and do not prove artifact provenance.
+3. Use staging mode, disable debug, keep portal automation disabled and ensure the upload scanner reports current definitions. Apply the correct migration history and storage rules. Keep processor access disabled unless separately approved.
+4. In the protected staging environment set `APPROVED_STAGING_ORIGIN` and `APPROVED_AUTH_ORIGIN` to the exact HTTPS origins, without paths or trailing slashes. Use a dedicated synthetic officer account under example.com with environment secrets `E2E_USER_EMAIL` and `E2E_USER_PASSWORD`. No admin or service key is required for this job.
+5. Prepare a fresh draft owned by that officer. Set portal to fixture, opportunity reference to SYN-001 and agency to Fixture. Leave attachments and handoffs empty. Set `FIXTURE_ID` to its UUID. The browser refuses to reuse a populated draft.
+6. Manually dispatch CI on reviewed main with `staging_origin` equal to the approved origin. The job requires all seven automated jobs. It checks HTTPS, CSP, JSON, healthy staging mode, matching revisions, officer sign-in, a clean synthetic text upload, reload, exact bytes and logout. It suppresses upstream news and does not file anything. An empty input selects the older preview suite instead.
+7. Preserve the run link, operator review, tested origin, commit, image digests and result. If interrupted after upload, reconcile the draft before preparing another fixture. Keep the test document under the approved retention policy. A successful rehearsal does not approve production.

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
-import { env, stdout } from 'node:process';
+import process, { env, stdout } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { stage, checkDraft, checkTarget } from './release_target.mjs';
@@ -213,8 +213,10 @@ try {
     stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
   }
 } catch (error) {
-  if (hosted) throw new Error('Staging browser verification failed. Review the last completed step.');
-  throw error;
+  if (!hosted) throw error;
+  // Browser errors may contain request details. Keep hosted output limited to fixed messages.
+  stdout.write('Staging browser verification failed. Review the last completed step.\n');
+  process.exitCode = 1;
 } finally {
   await browser.close();
 }

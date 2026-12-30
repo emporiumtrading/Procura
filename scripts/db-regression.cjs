@@ -154,6 +154,19 @@ async function main() {
   await exec('reset role');
   assert.equal(await scalar("select count(*)::int from activity_logs where action='archive'"),1);
   console.log('PASS archive ownership, repeat request, restricted metadata and one retained event');
+  await exec('set role service_role');
+  for (const table of ['submission_files','document_library']) {
+    await denied(`delete from ${table}`, /permission denied/);
+    assert.equal(await scalar(`select has_table_privilege(current_user,'${table}','TRUNCATE')`),false);
+    await denied(`update ${table} set storage_path='changed'`, /new file version/);
+    await denied(`update ${table} set content_sha256=repeat('a',64)`, /new file version/);
+  }
+  await denied('update document_library set archived_at=null,is_latest=true', /version history/);
+  await exec('reset role');
+  await denied('delete from document_library', /Preserve file record/);
+  assert.equal(await count('document_library'),1);
+  assert.equal(await count('submission_files'),1);
+  console.log('PASS retained versions reject service deletion, history changes and storage reassignment');
   const snapshot=await db.dumpDataDir('gzip');
   const started=Date.now();
   const restored=await PGlite.create({loadDataDir:snapshot,extensions:{uuid_ossp}});
