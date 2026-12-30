@@ -9,8 +9,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt runtime-linux-py311.lock ./
+# The reviewed release platform has its own wheel set. Other developer
+# architectures still resolve from the portable declarations.
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+        python -m pip install --no-cache-dir --only-binary=:all: --require-hashes --force-reinstall -r runtime-linux-py311.lock; \
+    else \
+        python -m pip install --no-cache-dir -r requirements.txt; \
+    fi && python -m pip check
 
 # Copy application code
 COPY __init__.py api_keys.py config.py database.py dependencies.py main.py model_registry.py models.py readiness.py scanner.py job_monitor.py /app/backend/

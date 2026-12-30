@@ -1,5 +1,6 @@
 **
 !requirements.txt
+!runtime-linux-py311.lock
 !*.py
 !ai/
 !ai/*.py

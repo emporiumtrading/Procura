@@ -72,6 +72,7 @@ for component in backend previous-api; do
   docker run --rm --network none --entrypoint python "procura-ci-$component" \
     -m pip list --disable-pip-version-check --format=freeze > "$work/evidence/$component-packages.txt"
 done
+python scripts/ci_wheels.py --inventory "$work/evidence/backend-packages.txt"
 # Only the generated public anon key enters the frontend build.
 export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
 docker build -q --build-arg PROCURA_REVISION --metadata-file "$work/frontend.json" --build-arg VITE_API_URL=/api --build-arg VITE_SUPABASE_URL=https://localhost:8443 \
@@ -80,6 +81,7 @@ unset VITE_SUPABASE_ANON_KEY
 {
   echo "checkout=$(git rev-parse HEAD)"
   echo "tree=$(git rev-parse HEAD^{tree})"
+  sha256sum backend/runtime-linux-py311.lock
   echo "previous=$(git -C previous-api rev-parse HEAD)"
   echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
   for component in backend previous-api frontend; do

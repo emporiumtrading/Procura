@@ -28,7 +28,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/runtime-linux-py311.lock
+            backend/test-linux-py311.lock
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -40,7 +42,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clamav-daemon libnss3-tools
-          python -m pip install -q -r backend/requirements.txt
+          python -m pip install -q --only-binary=:all: --require-hashes --force-reinstall -r backend/runtime-linux-py311.lock
+          python -m pip check
           npm ci --ignore-scripts
           npx playwright install chromium
       - name: Stage a previously tested manual-only API for rollback
@@ -96,13 +99,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Calculate Linux wheel identities for review
-        run: python scripts/ci_wheels.py --propose
+      - name: Match runtime and test declarations to the reviewed Linux wheel sets
+        run: python scripts/ci_wheels.py
       - name: Audit npm dependencies
         run: npm audit --audit-level=high
       - name: Audit Python dependencies
         if: always()
-        run: pipx run pip-audit -r backend/requirements.txt
+        run: pipx run --python "$(command -v python)" pip-audit --require-hashes -r backend/test-linux-py311.lock
 
   release-contracts:
     runs-on: ubuntu-latest
@@ -152,10 +155,14 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/runtime-linux-py311.lock
+            backend/test-linux-py311.lock
 
       - name: Install dependencies
-        run: pip install -r backend/requirements-test.txt
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --force-reinstall -r backend/test-linux-py311.lock
+          python -m pip check
 
 
       - name: Run backend tests
@@ -263,10 +270,14 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/runtime-linux-py311.lock
+            backend/test-linux-py311.lock
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements-test.txt
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --force-reinstall -r backend/test-linux-py311.lock
+          python -m pip check
 
       - name: Start backend server
         env:
@@ -335,6 +346,8 @@ jobs:
           docker save procura-backend > "$RUNNER_TEMP/backend.tar"
           python scripts/check_image.py "$RUNNER_TEMP/backend.tar"
           rm backend/.env
+          docker run --rm --network none --entrypoint python procura-backend -m pip list --disable-pip-version-check --format=freeze > "$RUNNER_TEMP/clean-packages.txt"
+          python3 scripts/ci_wheels.py --inventory "$RUNNER_TEMP/clean-packages.txt"
 
       - name: Build frontend image
         run: |
@@ -347,6 +360,8 @@ jobs:
           {
             echo "checkout=$(git rev-parse HEAD)"
             echo "tree=$(git rev-parse HEAD^{tree})"
+            sha256sum backend/runtime-linux-py311.lock backend/test-linux-py311.lock
+            (cd "$RUNNER_TEMP" && sha256sum clean-packages.txt)
             echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
             for component in backend frontend; do
               id="$(docker image inspect --format '{{.Id}}' "procura-$component")"

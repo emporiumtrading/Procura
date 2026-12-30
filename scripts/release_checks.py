@@ -20,8 +20,43 @@ from backend.model_registry import DEFAULTS, resolve_model
 from backend.readiness import readiness, job_freshness
 from backend.scanner import definition_state, scanner_state
 from scripts.ci_image import config_digest
+from scripts.ci_wheels import RUNTIME, TEST, parse_lock, compare, verify_inventory
 
 notices = NS(**runpy.run_path("backend/tasks/notices.py"))
+
+
+class WheelContracts(unittest.TestCase):
+    def test_runtime_excludes_test_tools(self):
+        runtime = parse_lock(RUNTIME.read_text())
+        tests = parse_lock(TEST.read_text(), tests=True)
+        self.assertFalse(runtime.keys() & tests.keys())
+        self.assertTrue({"pytest", "pytest-asyncio"} <= tests.keys())
+        family = ("supabase", "postgrest", "realtime", "storage3", "supabase-auth", "supabase-functions")
+        self.assertEqual(len({runtime[name][0] for name in family}), 1)
+
+    def test_missing_or_ambiguous_pin_rejected(self):
+        line = "example==1.0 --hash=sha256:" + "a" * 64
+        for invalid in ("example==1.0", "example>=1", line[:-1], line + "\n" + line):
+            with self.assertRaises(ValueError):
+                parse_lock(invalid)
+        with self.assertRaises(ValueError):
+            parse_lock(line, tests=True)
+
+    def test_wheel_substitution_rejected(self):
+        expected = {"example": ("1.0", "a" * 64)}
+        compare(expected, expected.copy())
+        for changed in (("1.0", "b" * 64), ("2.0", "a" * 64)):
+            with self.assertRaises(ValueError):
+                compare(expected, {"example": changed})
+
+    def test_installed_image_must_match(self):
+        pins = {"example-name": ("1.0", "a" * 64)}
+        inventory = "Example_Name==1.0\npip==26.0\n"
+        verify_inventory(pins, inventory)
+        for invalid in ("", inventory + "pytest==8.4.2", inventory + "example-name==1.0",
+                        inventory.replace("1.0", "1.1")):
+            with self.assertRaises(ValueError):
+                verify_inventory(pins, invalid)
 
 
 class Contracts(unittest.TestCase):

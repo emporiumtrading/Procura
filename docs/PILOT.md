@@ -88,3 +88,11 @@ The fourth migration rejects deletion or reassignment of file records, including
 These database protections do not make a storage administrator or service key incapable of modifying object bytes. Require separately managed versioning, backup access controls, holds and a signed lifecycle schedule. No expiry or purge is enabled by the migration. A rollback to the previous API leaves the retention controls installed. Rehearse database recovery separately before any schema rollback.
 
 Use the [deployed browser procedure](staging.md) for release verification. The local preview and temporary CI hostname are separate checks.
+
+## Verify Python build inputs
+
+Linux x86-64 API images and GitHub Actions use CPython 3.11. The [runtime lock](../backend/runtime-linux-py311.lock) pins each application wheel by version and SHA-256. The [test lock](../backend/test-linux-py311.lock) includes the runtime lock and adds the test tools. A clean check resolves both portable requirement files against the pins and compares the downloaded wheels. The Python audit covers both sets. The clean and synthetic API inventories exclude the interpreter's own pip, wheel and setuptools tools from the application comparison unless explicitly required.
+
+For an update, review the changes to the portable requirements and adjust the corresponding version pins together. Keep the Supabase client family aligned. On a disposable Linux x86-64 Python 3.11 runner, use `python scripts/ci_wheels.py --propose` to print candidate hashes. This does not rewrite or approve a lock. Review the source, release, graph changes and hashes before accepting the change. Run `python scripts/ci_wheels.py` and the complete workflow after updating both locks. An added or removed dependency must be reconciled explicitly.
+
+Compare the runtime lock checksum in both CI image records with the selected commit. The integration inventory also includes the previous API for rollback, which retains its original build process. The Python lock does not pin the base image or system libraries. Other development architectures and source installs such as the Render blueprint use portable requirements and require separate qualification.

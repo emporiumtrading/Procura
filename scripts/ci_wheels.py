@@ -57,10 +57,31 @@ def resolve(directory, requirements, pins):
     return actual
 
 
+def verify_inventory(runtime, text):
+    packages = {}
+    for line in text.splitlines():
+        raw, version = line.strip().split("==")
+        name = re.sub(r"[-_.]+", "-", raw.lower())
+        if name in packages:
+            raise ValueError("Duplicate installed package")
+        packages[name] = version
+    # The upstream interpreter supplies the packaging tools. They are outside
+    # the application graph unless the resolver reports them as dependencies.
+    for tool in ("pip", "wheel", "setuptools"):
+        if tool not in runtime:
+            packages.pop(tool, None)
+    compare({name: pin[0] for name, pin in runtime.items()}, packages)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--propose", action="store_true", help="Print candidate hashes without modifying the locks")
+    parser.add_argument("--inventory", type=Path, help="Check installed image packages offline")
     args = parser.parse_args()
+    if args.inventory:
+        verify_inventory(parse_lock(RUNTIME.read_text()), args.inventory.read_text())
+        print("PASS installed image inventory matches runtime lock")
+        return
     if sys.version_info[:2] != (3, 11) or sys.platform != "linux" or platform.machine() != "x86_64":
         raise SystemExit("Resolve wheels on Linux x86_64 with Python 3.11")
     runtime = parse_lock(RUNTIME.read_text(), propose=args.propose)
