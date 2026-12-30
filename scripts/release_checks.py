@@ -5,6 +5,8 @@ import io
 import json
 import runpy
 import sys
+import tarfile
+import tempfile
 import time
 import unittest
 import zipfile
@@ -17,6 +19,7 @@ from backend.automation.submission_engine import build_package, receipt_event, s
 from backend.model_registry import DEFAULTS, resolve_model
 from backend.readiness import readiness, job_freshness
 from backend.scanner import definition_state, scanner_state
+from scripts.ci_image import config_digest
 
 notices = NS(**runpy.run_path("backend/tasks/notices.py"))
 
@@ -139,6 +142,29 @@ class Contracts(unittest.TestCase):
                 connection.side_effect=TimeoutError()
                 with self.assertRaises(Rejected):
                     uploads.scan(b"sample")
+
+    def test_image_evidence(self):
+        config = json.dumps({"rootfs":{"diff_ids":["example"]}}).encode()
+        name = "blobs/sha256/" + sha(config)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image.tar"
+            def write_image(data, layers):
+                entries = [{"Config":name, "Layers":layers}]
+                with tarfile.open(path, "w") as archive:
+                    for key, value in [(name,data), ("manifest.json",json.dumps(entries).encode())]:
+                        info = tarfile.TarInfo(key)
+                        info.size = len(value)
+                        archive.addfile(info,io.BytesIO(value))
+            write_image(config, ["one"])
+            self.assertEqual(config_digest(path, {}), "sha256:" + sha(config))
+            with self.assertRaises(ValueError):
+                config_digest(path, {"containerimage.config.digest":"wrong"})
+            write_image(config, [])
+            with self.assertRaises(ValueError):
+                config_digest(path, {})
+            write_image(config+b" ", ["one"])
+            with self.assertRaises(ValueError):
+                config_digest(path, {})
 
     def test_release_config(self):
         self.assertNotIn("e2e=1", Path("lib/AuthContext.tsx").read_text())

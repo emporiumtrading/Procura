@@ -84,11 +84,13 @@ unset VITE_SUPABASE_ANON_KEY
   for component in backend previous-api frontend; do
     id="$(docker image inspect --format '{{.Id}}' "procura-ci-$component")"
     digest="$(jq -er '."containerimage.digest"' "$work/$component.json")"
-    config="$(jq -er '."containerimage.config.digest"' "$work/$component.json")"
+    docker save -o "$work/image.tar" "procura-ci-$component"
+    config="$(python scripts/ci_image.py "$work/image.tar" "$work/$component.json")"
+    rm "$work/image.tar"
+    echo "$component local_id=$id build_digest=$digest config=$config"
     [[ "$id" =~ ^sha256:[0-9a-f]{64}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
     [[ "$id" = "$digest" || "$id" = "$config" ]]
     printf '%s\n' "$id" > "$work/$component.id"
-    echo "$component local_id=$id build_digest=$digest config=$config"
   done
   (cd "$work/evidence" && sha256sum *-packages.txt)
 } | tee "$work/evidence/images.txt"
