@@ -34,4 +34,4 @@ EXPOSE 8001
 
 # Default: run the API server
 # Use shell form so $PORT env var is evaluated at runtime (required for Render/Railway)
-CMD uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8001} --workers 2
+CMD exec uvicorn backend.main:app --host "${BIND_HOST:-0.0.0.0}" --port "${PORT:-8001}" --workers 2 --no-access-log

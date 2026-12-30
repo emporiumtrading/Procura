@@ -47,11 +47,11 @@ jobs:
           persist-credentials: false
       - name: Exercise local Supabase and scanner through the real API
         run: bash scripts/ci_stack.sh
-      - name: Preserve tested browser image identity
+      - name: Preserve tested image identities and API dependency inventories
         uses: actions/upload-artifact@v4
         with:
-          name: synthetic-frontend-identity
-          path: ${{ runner.temp }}/procura_ci/frontend-id.txt
+          name: synthetic-stack-images
+          path: ${{ runner.temp }}/procura_ci/evidence/
           if-no-files-found: error
 
   browser-smoke:

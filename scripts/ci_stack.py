@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
-import sys
 import time
 import zipfile
 
@@ -27,7 +26,7 @@ api = "http://127.0.0.1:8001"
 anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
-                  ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  ENVIRONMENT="test", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
@@ -59,21 +58,46 @@ def sql(statement):
                                    input=statement, text=True).strip()
 
 
-def launch(cwd=None):
-    process = subprocess.Popen([sys.executable, "-m", "uvicorn", "backend.main:app", "--host",
-                                "127.0.0.1", "--port", "8001", "--no-access-log"],
-                               cwd=cwd, stdout=subprocess.DEVNULL)
+def launch(version="backend"):
+    assert version in ("backend", "previous-api") and stack["API_URL"] == local
+    image = (work / (version + ".id")).read_text().strip()
+    names = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "ENVIRONMENT",
+             "BIND_HOST", "CLAMD_HOST", "CLAMD_PORT", "AUDIT_SIGNING_KEY", "PROCURA_ALLOWED_ORIGINS",
+             "DEBUG", "REDIS_URL")
+    # Only pass names to Docker. Never echo generated keys, access logs or container environments.
+    args = ["docker", "run", "--detach", "--init", "--name", "procura-ci-api", "--network", "host",
+            "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop=ALL",
+            "--security-opt=no-new-privileges", "--log-driver=none", "--health-interval=2s",
+            "--health-start-period=30s"]
+    for name in names:
+        args.extend(["--env", name])
+    args.append(image)
+    if version == "previous-api":
+        # The historical command predates BIND_HOST. Keep this fixture loopback-only too.
+        args.extend(["uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8001",
+                     "--workers", "2", "--no-access-log"])
+    container = subprocess.check_output(args, text=True).strip()
     for _ in range(60):
-        if process.poll() is not None:
-            raise RuntimeError("API startup failed")
-        try:
-            if httpx.get(api+"/health",timeout=3,trust_env=False).status_code == 200:
-                return process
-        except httpx.HTTPError:
-            pass
+        state = subprocess.check_output(["docker", "inspect", "--format",
+            "{{.State.Running}} {{.State.Health.Status}}", container], text=True).strip()
+        if not state.startswith("true "):
+            raise RuntimeError("API container did not remain running")
+        if state == "true healthy":
+            uid = subprocess.check_output(["docker","exec",container,"id","-u"], text=True).strip()
+            assert int(uid) > 0
+            assert call("GET", "/health").json()["checks"]["database"] == "connected"
+            print("PASS non-root API container healthy", version, image, flush=True)
+            return container
         time.sleep(.5)
-    process.terminate()
-    raise RuntimeError("API readiness deadline")
+    raise RuntimeError("API container readiness deadline")
+
+
+def stop_api(container):
+    subprocess.run(["docker", "stop", "--time", "15", container], check=True, stdout=subprocess.DEVNULL)
+    result = subprocess.check_output(["docker", "inspect", "--format",
+        "{{.State.ExitCode}}", container], text=True).strip()
+    subprocess.run(["docker", "rm", container], check=True, stdout=subprocess.DEVNULL)
+    assert result in ("0", "143"), "API did not stop cleanly"
 
 
 def stop(process):
@@ -400,7 +424,7 @@ def main():
         else:
             raise AssertionError("Expected a lost reply")
     finally:
-        stop(process)
+        stop_api(process)
     officer, admin = users["officer"]["token"], users["admin"]["token"]
     process = launch()
     try:
@@ -448,19 +472,19 @@ def main():
         browser_check(users["viewer"])
         outage()
     finally:
-        stop(process)
+        stop_api(process)
 
 
     # No queue, portal connector or schema reversal. Exercise the previous API against
     # the same committed state and prove readmission without re-issuing a write.
     before = time.monotonic()
-    for version in ("previous-api", "."):
+    for version in ("previous-api", "backend"):
         process = launch(version)
         try:
             wait_route(True)
             restored = call("GET",path,admin).json()
             assert restored["status"] == "submitted"
-            if version == ".":
+            if version == "backend":
                 assert call("GET",file_path,admin).content == sample
                 print("PASS candidate restart retrieves exact restored attachment",flush=True)
             confirmed, = restored["handoffs"]
@@ -469,7 +493,7 @@ def main():
             assert call("GET","/api/audit-logs/"+event["id"]+"/verify",admin).json()["success"]
             assert sql("select count(*) from audit_logs") == "1" and len(portal.entries) == 1
         finally:
-            stop(process)
+            stop_api(process)
     print("PASS API rollback and roll-forward, one signed receipt preserved, elapsed ms",
           round((time.monotonic()-before)*1000),flush=True)
 

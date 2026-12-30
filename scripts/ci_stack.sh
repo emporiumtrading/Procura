@@ -60,17 +60,40 @@ for dbdir in .pki/nssdb .local/share/pki/nssdb; do
   certutil -A -d "sql:$db" -n procura-ci -t "C,," -i "$work/issuer.crt"
 done
 
+# Build the candidate and previous API from their own allowlisted Docker contexts.
+test "$(git -C previous-api rev-parse HEAD)" = 936a296feeed3317de1c628a9d2fdbc28911b0d3
+mkdir "$work/evidence"
+for component in backend previous-api; do
+  context=backend
+  if [[ "$component" = previous-api ]]; then context=previous-api/backend; fi
+  docker build --metadata-file "$work/$component.json" -t "procura-ci-$component" "$context"
+  docker run --rm --network none --entrypoint python "procura-ci-$component" -m pip check
+  docker run --rm --network none --entrypoint python "procura-ci-$component" \
+    -m pip list --disable-pip-version-check --format=freeze > "$work/evidence/$component-packages.txt"
+done
 # Only the generated public anon key enters the frontend build.
 export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
-docker build -q --build-arg VITE_API_URL=/api --build-arg VITE_SUPABASE_URL=https://localhost:8443 \
+docker build -q --metadata-file "$work/frontend.json" --build-arg VITE_API_URL=/api --build-arg VITE_SUPABASE_URL=https://localhost:8443 \
   --build-arg VITE_SUPABASE_ANON_KEY -t procura-ci-frontend .
 unset VITE_SUPABASE_ANON_KEY
 {
   echo "checkout=$(git rev-parse HEAD)"
   echo "tree=$(git rev-parse HEAD^{tree})"
-  echo "frontend=$(docker image inspect --format '{{.Id}}' procura-ci-frontend)"
-} | tee "$work/frontend-id.txt"
-docker run --rm --network none --entrypoint cat procura-ci-frontend /etc/nginx/conf.d/default.conf > "$work/shipped.conf"
+  echo "previous=$(git -C previous-api rev-parse HEAD)"
+  echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+  for component in backend previous-api frontend; do
+    id="$(docker image inspect --format '{{.Id}}' "procura-ci-$component")"
+    digest="$(jq -er '."containerimage.digest"' "$work/$component.json")"
+    config="$(jq -er '."containerimage.config.digest"' "$work/$component.json")"
+    [[ "$id" =~ ^sha256:[0-9a-f]{64}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+    [[ "$id" = "$digest" || "$id" = "$config" ]]
+    printf '%s\n' "$id" > "$work/$component.id"
+    echo "$component local_id=$id build_digest=$digest config=$config"
+  done
+  (cd "$work/evidence" && sha256sum *-packages.txt)
+} | tee "$work/evidence/images.txt"
+frontend="$(cat "$work/frontend.id")"
+docker run --rm --network none --entrypoint cat "$frontend" /etc/nginx/conf.d/default.conf > "$work/shipped.conf"
 cmp nginx.conf "$work/shipped.conf"
 # Only the test listener, internal network addresses, access logging and local Auth route vary.
 sed -e 's|http://router:8080|http://127.0.0.1:18080|' \
@@ -82,11 +105,11 @@ chmod 644 "$work/haproxy.cfg"
 router_image="$(awk '/image: haproxy:/ {print $2}' docker-compose.yml)"
 docker run --detach --name procura-ci-router --network host \
   -v "$work/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$router_image"
-trap 'docker rm -f procura-ci-router procura-ci-web >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -f procura-ci-router procura-ci-web procura-ci-api >/dev/null 2>&1 || true' EXIT
 docker run --detach --name procura-ci-web --network host --no-healthcheck \
   -v "$work/default.conf:/etc/nginx/conf.d/default.conf:ro" \
   -v "$work/cert.pem:/etc/nginx/test.crt:ro" -v "$work/key.pem:/etc/nginx/test.key:ro" \
-  --entrypoint nginx procura-ci-frontend -g 'daemon off;'
+  --entrypoint nginx "$frontend" -g 'daemon off;'
 sleep 1
 if [ "$(docker inspect -f '{{.State.Running}}' procura-ci-router)" != true ]; then
   docker logs procura-ci-router
