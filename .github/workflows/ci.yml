@@ -11,6 +11,33 @@ permissions:
   contents: read
 
 jobs:
+  refresh-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare dependency and formatting patch for review
+        run: |
+          npm install --ignore-scripts --no-audit --save-dev tailwindcss@3.4.19
+          npm audit fix --ignore-scripts --package-lock-only --audit-level=high || echo "Check remaining advisories in dependency-review"
+          npx --no-install prettier --write "**/*.{ts,tsx,js,jsx,json,css,md}"
+          git diff --no-ext-diff -- package.json package-lock.json > dependencies.patch
+          git diff --no-ext-diff -- . ':!package.json' ':!package-lock.json' > formatting.patch
+          wc -c *.patch
+          echo "Review dependency lock changes"
+          gzip -nc dependencies.patch | base64 -w 1000 | sed 's/^/LOCKPATCH /'
+          gzip -nc formatting.patch | base64 -w 1000 | sed 's/^/FORMATPATCH /'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-patches
+          path: "*.patch"
+          retention-days: 1
+
   dependency-review:
     runs-on: ubuntu-latest
     steps:
@@ -110,9 +137,11 @@ jobs:
         run: npm run format:check
 
       - name: Run frontend tests
+        if: always()
         run: npm test
 
       - name: Build frontend
+        if: always()
         env:
           VITE_SUPABASE_URL: https://test.supabase.co
           VITE_SUPABASE_ANON_KEY: test-anon-key

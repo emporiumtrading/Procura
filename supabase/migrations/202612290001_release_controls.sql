@@ -111,6 +111,37 @@ begin
 end $$;
 create trigger file_changed after insert or update or delete on submission_files for each row execute function file_version();
 
+-- Service verifies scan results. Library policy remains single-organization.
+revoke insert,update on document_library from public, anon, authenticated;
+grant update(name,description,category,tags,usage_count,last_used_at) on document_library to authenticated;
+grant select on document_library,submission_document_links to authenticated;
+create policy restrict_document_link_owner on submission_document_links as restrictive
+ for all to authenticated using (is_admin() or exists (
+ select from submissions s where s.id=submission_id and s.owner_id=auth.uid()))
+ with check (is_admin() or exists (
+ select from submissions s where s.id=submission_id and s.owner_id=auth.uid()));
+create trigger linked_file_changed after insert or update or delete on submission_document_links
+ for each row execute function file_version();
+
+-- Version changes and previous-version retirement succeed or roll back together.
+create function public.add_library_version(previous uuid, actor uuid, item jsonb)
+returns document_library language plpgsql security definer set search_path=pg_catalog,public as $$
+declare old_record document_library; result document_library;
+begin
+ select * into strict old_record from document_library where id=previous and is_latest for update;
+ if not exists(select from profiles where id=actor and (role='admin' or
+     (role='contract_officer' and old_record.uploaded_by=actor))) then raise insufficient_privilege; end if;
+ update document_library set is_latest=false where id=previous;
+ insert into document_library(name,description,category,tags,file_name,file_size,file_type,storage_path,
+  content_sha256,scan_status,version,parent_id,is_latest,uploaded_by)
+ values(old_record.name,old_record.description,old_record.category,old_record.tags,item->>'file_name',
+  (item->>'file_size')::bigint,item->>'file_type',item->>'storage_path',item->>'content_sha256',
+  'clean',old_record.version+1,coalesce(old_record.parent_id,previous),true,actor) returning * into result;
+ return result;
+end $$;
+revoke all on function add_library_version(uuid,uuid,jsonb) from public;
+grant execute on function add_library_version(uuid,uuid,jsonb) to service_role;
+
 create function public.review_package(sid uuid, version_seen bigint, decision text, comment_text text)
 returns void language plpgsql security definer set search_path=pg_catalog,public as $$
 declare s submissions;

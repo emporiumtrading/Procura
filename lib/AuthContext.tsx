@@ -36,6 +36,7 @@ export const supabase = createClient(
 
 // Types
 interface AuthContextType {
+  role: string;
   user: User | null;
   session: Session | null;
   loading: boolean;
@@ -67,6 +68,22 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState<{ id: string; role: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setProfile(null);
+    if (user?.id && session?.access_token) {
+      api.getUser('me').then(({ data, error }) => {
+        if (!active) return;
+        const role = !error && data?.id === user.id ? data.role : 'viewer';
+        setProfile({ id: user.id, role: role || 'viewer' });
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [user?.id, session?.access_token]);
 
   if (!supabaseConfigured) {
     return (
@@ -192,7 +209,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const value = {
     user,
     session,
-    loading,
+    role: profile && profile.id === user?.id ? profile.role : 'viewer',
+    loading: loading || Boolean(user && session && profile?.id !== user.id),
     signIn,
     signUp,
     signOut,

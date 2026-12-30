@@ -39,7 +39,7 @@ const POLL_INTERVAL_MS = 60_000; // check every 60 seconds
 
 const Sidebar = () => {
   const [isCollapsed, setIsCollapsed] = useState(false);
-  const { user, signOut } = useAuth();
+  const { user, signOut, role: userRole } = useAuth();
   const navigate = useNavigate();
 
   // ── Notifications state ───────────────────────────────────────────────────
@@ -100,7 +100,6 @@ const Sidebar = () => {
 
   const displayName =
     (user as any)?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
-  const userRole = (user as any)?.user_metadata?.role || 'viewer';
   const initials = displayName
     .split(' ')
     .map((n: string) => n[0])

@@ -443,10 +443,11 @@ def _review(db, sid, version, step, text):
 def _package(db, sid):
     try:
         row = db.table("submissions").select(
-            "*, opportunity:opportunities(external_ref), files:submission_files(*)"
+            "*, opportunity:opportunities(external_ref), files:submission_files(*), links:submission_document_links(document:document_library(*))"
         ).eq("id", sid).single().execute().data
         def download(path):
-            return get_supabase_client().storage.from_("submission-files").download(path)
+            bucket, key = path.split("/", 1)
+            return get_supabase_client().storage.from_(bucket).download(key)
         data, digest = build_package(row, download)
         return row, data, digest
     except Exception:

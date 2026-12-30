@@ -20,6 +20,12 @@ def build_package(row, download):
     if row["approval_status"] != "complete" or row["status"] in ("submitted", "rejected"):
         raise ValueError("Review required")
     files = sorted(row.get("files") or [], key=lambda item: item["id"])
+    for link in row.get("links") or []:
+        doc = link["document"]
+        if not doc or not doc.get("uploaded_by"):
+            raise ValueError("Missing linked document")
+        files.append(dict(doc, library=True))
+    files.sort(key=lambda item: item["id"])
     sections = row.get("proposal_sections") or {}
     if not files and not sections:
         raise ValueError("Empty package")
@@ -42,11 +48,13 @@ def build_package(row, download):
         for item in files:
             path = item["storage_path"]
             prefix = "submission-files/" + row["id"] + "/"
+            if item.get("library"):
+                prefix = "document-library/" + item["uploaded_by"] + "/"
             if (item["scan_status"] != "clean" or not path.startswith(prefix)
                     or not re.fullmatch("[0-9a-f]{32}", path[len(prefix):])
                     or not 0 < item["file_size"] <= remaining):
                 raise ValueError("Unverified attachment")
-            body = download(path.split("/", 1)[1])
+            body = download(path)
             if len(body) != item["file_size"] or sha(body) != item["content_sha256"]:
                 raise ValueError("Attachment changed")
             remaining -= len(body)

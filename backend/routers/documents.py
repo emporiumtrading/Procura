@@ -4,6 +4,7 @@ Reusable document storage for cross-submission use.
 Supports versioning, tagging, and AI-extracted metadata.
 """
 from ..security.uploads import store_private
+from ..database import get_supabase_client
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
@@ -167,7 +168,7 @@ async def upload_document(
             "uploaded_by": user["id"],
         }
 
-        result = supabase.table("document_library").insert(record).execute()
+        result = get_supabase_client().table("document_library").insert(record).execute()
 
         if not result.data:
             raise HTTPException(status_code=500, detail="Failed to create document record")
@@ -196,6 +197,9 @@ async def upload_new_version(
         if not existing.data:
             raise HTTPException(status_code=404, detail="Document not found")
 
+        if user["role"] != "admin" and existing.data.get("uploaded_by") != user["id"]:
+            raise HTTPException(403, "Only the owner or an administrator can replace a document")
+
         # Read in chunks to enforce size limit
         max_size = 50 * 1024 * 1024
         chunks = []
@@ -219,33 +223,14 @@ async def upload_new_version(
 
         stored = store_private("document-library", user["id"], file_content, file_type)
 
-        # Mark old version as not latest
-        supabase.table("document_library").update({"is_latest": False}).eq("id", document_id).execute()
-
-        # Create new version
+        result = get_supabase_client().rpc("add_library_version", {
+            "previous": document_id, "actor": user["id"],
+            "item": dict(stored, file_name=file_name, file_size=total_size, file_type=file_type)
+        }).execute()
         new_version = existing.data["version"] + 1
-        parent_id = existing.data.get("parent_id") or document_id
-
-        record = {
-            "name": existing.data["name"],
-            "description": existing.data["description"],
-            "category": existing.data["category"],
-            "tags": existing.data["tags"],
-            "file_name": file_name,
-            "file_size": len(file_content),
-            "file_type": file_type,
-            **stored,
-            "version": new_version,
-            "parent_id": parent_id,
-            "is_latest": True,
-            "uploaded_by": user["id"],
-        }
-
-        result = supabase.table("document_library").insert(record).execute()
-
         logger.info("New document version uploaded", doc_id=document_id, version=new_version)
 
-        return result.data[0]
+        return result.data[0] if isinstance(result.data, list) else result.data
 
     except HTTPException:
         raise
@@ -335,7 +320,7 @@ async def link_document_to_submission(
     """Link a library document to a submission for reuse"""
     try:
         # Verify both exist
-        doc = supabase.table("document_library").select("id, name, usage_count").eq("id", document_id).single().execute()
+        doc = supabase.table("document_library").select("id, name, usage_count, scan_status").eq("id", document_id).single().execute()
         if not doc.data:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -343,6 +328,8 @@ async def link_document_to_submission(
         if not sub.data:
             raise HTTPException(status_code=404, detail="Submission not found")
 
+        if doc.data.get("scan_status") != "clean":
+            raise HTTPException(409, "Rescan document before linking")
         # Create link
         result = supabase.table("submission_document_links").insert({
             "submission_id": submission_id,

@@ -117,9 +117,7 @@ const BACKEND_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8001/api
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const userRole =
-    (user as any)?.app_metadata?.role || (user as any)?.user_metadata?.role || 'viewer';
+  const { role: userRole } = useAuth();
   const canSync = userRole === 'admin' || userRole === 'contract_officer';
 
   const layoutRef = useRef<HTMLDivElement | null>(null);

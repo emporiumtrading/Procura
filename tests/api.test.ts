@@ -169,12 +169,13 @@ describe('ProcuraAPI', () => {
     it('approveSubmission sends canonical step names via query params', async () => {
       fetchMock.mockResolvedValueOnce(createMockResponse(200, { success: true }));
 
-      const result = await api.approveSubmission('sub-001', 'legal');
+      const result = await api.approveSubmission('sub-001', 'legal', 4);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, options] = fetchMock.mock.calls[0];
       expect(url).toContain('/submissions/sub-001/approve?');
       expect(url).toContain('step=legal');
+      expect(url).toContain('version=4');
       expect(options.method).toBe('POST');
       expect(result.status).toBe(200);
     });
@@ -183,11 +184,11 @@ describe('ProcuraAPI', () => {
       fetchMock.mockResolvedValueOnce(createMockResponse(200, { success: true }));
 
       const reason = 'Missing budget approval + legal review';
-      const result = await api.rejectSubmission('sub-002', reason);
+      const result = await api.rejectSubmission('sub-002', reason, 4);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, options] = fetchMock.mock.calls[0];
-      expect(url).toContain('/submissions/sub-002/reject?reason=');
+      expect(url).toContain('/submissions/sub-002/reject?version=4&reason=');
       expect(url).toContain(encodeURIComponent(reason));
       expect(options.method).toBe('POST');
       expect(result.status).toBe(200);
