@@ -92,7 +92,8 @@ const FollowUps = () => {
   const handleManualCheck = async (id: string) => {
     setCheckingId(id);
     try {
-      await api.triggerFollowUpCheck(id);
+      const result = await api.triggerFollowUpCheck(id);
+      setError(result.error || null);
       loadFollowUps();
       if (expandedId === id) {
         const res = await api.getFollowUp(id);

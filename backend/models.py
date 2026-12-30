@@ -189,8 +189,26 @@ class SubmissionResponse(BaseModel):
     tasks: Optional[List[SubmissionTaskResponse]] = None
 
 
+class OpportunitySummary(BaseModel):
+    id: str
+    title: str
+    external_ref: str
+    agency: str
+
+
+class OwnerSummary(BaseModel):
+    id: str
+    email: str
+    full_name: Optional[str] = None
+
+
+class SubmissionSummary(SubmissionResponse):
+    opportunity: Optional[OpportunitySummary] = None
+    owner: Optional[OwnerSummary] = None
+
+
 class SubmissionListResponse(BaseResponse):
-    data: List[SubmissionResponse]
+    data: List[SubmissionSummary]
     total: int
 
 

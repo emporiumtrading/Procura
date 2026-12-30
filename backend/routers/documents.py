@@ -300,6 +300,8 @@ async def delete_document(
 
         supabase.table("document_library").delete().eq("id", document_id).execute()
         return {"success": True, "message": "Document deleted"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to delete document", error=str(e))
         raise HTTPException(status_code=500, detail="Failed to delete document")

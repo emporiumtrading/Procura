@@ -123,3 +123,29 @@ def test_failed_scheduled_task_does_not_refresh():
         record_job(sender=NS(name="backend.tasks.discovery.run_discovery_task"), args=["sam"],
                    state="SUCCESS", retval={"success": False, "status": "partial"})
         broker.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["changed", "unchanged", "unavailable", "unsupported"])
+async def test_manual_checks_do_not_assert_portal_outcomes(outcome):
+    from backend.routers.follow_ups import trigger_manual_check
+    db = MagicMock()
+    table = db.table.return_value
+    table.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {
+        "assigned_to": "officer", "opportunity_id": "opp", "checks_performed": 2}
+    notice = {"status": outcome, "changed": outcome == "changed"}
+    with patch("backend.tasks.follow_ups._check_opportunity_status", new=AsyncMock(return_value=notice)):
+        result = await trigger_manual_check("tracker", db, {"id": "officer", "role": "contract_officer"})
+    values = table.update.call_args.args[0]
+    assert "portal_status" not in values
+    assert result["success"] == ("last_checked_at" in values) == (outcome in {"changed", "unchanged"})
+
+
+def test_queue_projection_matches_query():
+    from backend.models import SubmissionListResponse
+    item = dict(id="s", opportunity_id="opp", owner_id="owner", title="test", portal="fixture",
+                status="draft", approval_status="pending", due_date="2027-01-01",
+                created_at="2026-12-29T00:00:00Z", updated_at="2026-12-29T00:00:00Z",
+                opportunity=dict(id="opp", title="title", external_ref="T", agency="Test"),
+                owner=dict(id="owner", email="test@example.invalid", full_name=None))
+    assert SubmissionListResponse(success=True, data=[item], total=1).data[0].opportunity.external_ref == "T"
