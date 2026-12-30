@@ -58,7 +58,11 @@ def recover(sql, backup, users, event, ledger):
     sql("create database " + DB + " template template0")
     # Restore only fixture user IDs. Sessions, keys and password data never enter the dump.
     ids = {name: str(UUID(user["id"])) for name, user in users.items()}
+    # The supplied public-schema archive creates its own schema. RESTRICT refuses
+    # removal if the fresh template ever contains a public object.
+    assert restored("select current_database()") == DB
     restored("""
+        drop schema public restrict;
         create schema extensions;
         create extension "uuid-ossp" with schema extensions;
         create schema auth;

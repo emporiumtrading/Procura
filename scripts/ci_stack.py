@@ -31,7 +31,7 @@ os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABAS
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
-from scripts.ci_scanner import version_fixture
+from scripts.ci_scanner import exercise_reload, version_fixture
 
 
 def call(method, route, token=None, expected=(200, 201, 204), **options):
@@ -200,6 +200,11 @@ def exercise(users):
         call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
              expected=(422,))
         assert not current()["files"]
+        refreshed = exercise_reload(work)
+        call("POST",path+"/files",officer,files={"file":("new.txt",refreshed,"text/plain")},expected=(422,))
+        assert not current()["files"]
+        assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
+        print("PASS clamd loaded a new local definition and API rejected the marker without storage writes")
         sample = b"Synthetic proposal exhibit"
         wait_route(True)
         verify_origins(path+"/files")

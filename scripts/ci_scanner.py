@@ -3,6 +3,7 @@ import socket
 import socketserver
 import struct
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -45,3 +46,25 @@ def version_fixture():
         finally:
             server.shutdown()
             thread.join()
+
+
+def exercise_reload(work):
+    """Load a second inert definition on the disposable loopback daemon only."""
+    marker = b"Procura inert refresh control"
+
+    def request(command):
+        with socket.create_connection(("127.0.0.1", 3310), timeout=5) as daemon:
+            daemon.sendall(command)
+            return read_record(daemon, 5)
+
+    frame = b"zINSTREAM\0" + struct.pack("!I", len(marker)) + marker + struct.pack("!I", 0)
+    assert request(frame) == b"stream: OK"
+    with (work / "definitions" / "refresh.ndb").open("x") as out:
+        out.write(f"Procura.Refresh:0:*:{marker.hex()}\n")
+    assert request(b"zRELOAD\0") == b"RELOADING"
+    for _ in range(50):
+        response = request(frame)
+        if b"Procura.Refresh" in response and response.endswith(b" FOUND"):
+            return marker
+        time.sleep(0.2)
+    raise RuntimeError("Scanner did not activate the local test definition")

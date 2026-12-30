@@ -50,3 +50,15 @@ Review unreferenced files after 24 hours and synthetic records after seven days.
 ## Browser rehearsal
 
 The CI runner builds the frontend container with a local public test key. It checks the packaged Nginx configuration before adapting the listener, access logging and local addresses for the isolated lab. An ephemeral issuer authenticates localhost only inside the test client and browser profile. The exercise checks hostname rejection and successful browser navigation with certificate verification enabled. The profile, issuer and image remain on the disposable runner. Only build identifiers are retained. Confirm actual hosting ownership, public TLS and production routing separately.
+
+## Scanner operations
+
+Run ClamAV on the private network with its timezone set to UTC. The API checks the loaded database before it sends file bytes. It requires a dated ClamAV VERSION response and a successful scan. CLAMD_MAX_AGE_HOURS defaults to 48 and accepts 1 through 168 hours. Confirm the limit with Security before rollout. Monitor checks.uploads in the health response. A configured scanner reporting stale, unavailable or unverified definitions degrades health and pauses uploads with HTTP 503. Existing records and receipt reconciliation stay available. A disabled scanner cannot accept uploads.
+
+Check the updater logs, time synchronization and loaded revision before resuming. Require a current timestamp and verify a known safe test file against the active daemon. CI simulates the definition dates, reloads an inert signature into an isolated daemon and observes rejection. It does not retrieve a vendor database or establish that the deployed updater works.
+
+## Receipts recorded after a backup
+
+Keep filing and workers disabled during recovery. Reconcile each restored pending handoff against a separately preserved signed export and independent portal evidence. Check the preparer, reviewer, portal, solicitation, receipt, package version, approvals and package digest. Hold any mismatch for investigation. Never send another filing because the snapshot lacks confirmation. Require independent approval for a recovery write and retain its provenance and the original export.
+
+The CI drill captures the application schema while one receipt awaits verification. It restores that snapshot to a separate database on the same runner, using synthetic identity functions and three fixture user IDs. It compares three saved objects, rebuilds the package and checks role access. It then reconciles the later signed decision and checks that repeating confirmation fails. The recovered audit row has a new database ID and time. The signed business fields remain identical. This drill does not establish a recovery point objective for a hosted database.
