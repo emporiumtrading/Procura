@@ -14,6 +14,7 @@ import time
 import zipfile
 
 import httpx
+from cryptography.fernet import Fernet
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     raise SystemExit("Use the isolated CI stack")
@@ -27,6 +28,7 @@ anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
                   ENVIRONMENT="test", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  VAULT_ENCRYPTION_KEY=Fernet.generate_key().decode(),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
@@ -63,7 +65,7 @@ def launch(version="backend"):
     image = (work / (version + ".id")).read_text().strip()
     names = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "ENVIRONMENT",
              "BIND_HOST", "CLAMD_HOST", "CLAMD_PORT", "AUDIT_SIGNING_KEY", "PROCURA_ALLOWED_ORIGINS",
-             "DEBUG", "REDIS_URL")
+             "DEBUG", "REDIS_URL", "VAULT_ENCRYPTION_KEY")
     # Only pass names to Docker. Never echo generated keys, access logs or container environments.
     args = ["docker", "run", "--detach", "--init", "--name", "procura-ci-api", "--network", "host",
             "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop=ALL",
@@ -175,6 +177,39 @@ def library_check(sid, officer, viewer):
     print("PASS version retirement blocks reuse and preserves linked document and archive event",flush=True)
 
 
+def check_provider_settings(admin, officer):
+    # Store generated values in the disposable database only. Never invoke a model endpoint.
+    from backend.api_keys import get_api_key
+    key = "GOOGLE_API_KEY"
+    path = "/api/settings/api-keys"
+    item = path + "/" + key
+    internal = "/api/admin/settings/api_key." + key
+    direct = "/rest/v1/system_settings?key=eq.api_key." + key
+    first, second = secrets.token_hex(24), secrets.token_hex(24)
+    call("PUT", item, officer, json={"value":first}, expected=(403,))
+    assert get_api_key(key) is None
+    for value in (first, second):
+        saved = call("PUT", item, admin, json={"value":value}).json()
+        assert saved == {"success":True,"key":key,"preview":None}
+        assert get_api_key(key) == value
+        listed = call("GET", path, admin).json()["keys"][key]
+        assert listed["configured"] and listed["source"] == "database" and listed["preview"] is None
+        assert value not in json.dumps(listed)
+        assert call("GET", "/api/admin/ai/config", admin).json()["providers_available"]["google"]
+    assert not call("GET", direct, admin).json()
+    assert not any(row["key"].startswith("api_key.") for row in call("GET","/api/admin/settings",admin).json()["settings"])
+    call("GET",internal,admin,expected=(404,))
+    call("PUT",internal,admin,json={"value":first},expected=(422,))
+    call("PUT","/api/admin/settings/llm_provider",admin,json={"value":"unregistered"},expected=(422,))
+    call("DELETE",internal,admin,expected=(422,))
+    assert get_api_key(key) == second
+    call("DELETE",item,admin)
+    assert get_api_key(key) is None and not call("GET",direct,service).json()
+    for _ in range(4):
+        assert not call("GET",path,admin).json()["keys"][key]["configured"]
+    print("PASS synthetic credential rotation across processes, private settings and removal without external traffic",flush=True)
+
+
 def exercise(users):
     viewer, officer, admin = [users[name]["token"] for name in ("viewer","officer","admin")]
     uid = users["officer"]["id"]
@@ -188,6 +223,7 @@ def exercise(users):
     call("GET","/api/submissions",viewer)
     print("PASS local Auth sign-in, audited role assignment, self-service denial and route roles",flush=True)
 
+    check_provider_settings(admin, officer)
     notice = {"title":"Synthetic request","external_ref":"SYN-001","agency":"Fixture","source":"sam.gov",
               "posted_date":"2026-12-01","due_date":"2030-02-01"}
     oid = call("POST","/rest/v1/opportunities",service,headers={"Prefer":"return=representation"},

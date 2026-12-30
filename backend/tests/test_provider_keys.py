@@ -1,0 +1,72 @@
+"""Provider state, rotation and disclosure controls. No provider traffic."""
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock, patch
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import HTTPException
+
+from backend import api_keys
+from backend.model_registry import DEFAULTS
+from backend.routers import admin, settings
+from backend.security.vault import encrypt_credentials
+
+KEY = "GOOGLE_API_KEY"
+
+
+def records(*values):
+    return NS(data=[{"key": "api_key." + KEY, "value": value} for value in values])
+
+
+@pytest.mark.parametrize("bad", [None, "not a record", records("invalid"), records("x", "y"), TimeoutError()])
+def test_bad_store_never_selects_another_credential(bad, monkeypatch):
+    monkeypatch.setattr(api_keys.settings, KEY, "environment-only")
+    monkeypatch.setenv("GEMINI_API_KEY", "alternative")
+    with patch("backend.database.get_supabase_client") as client:
+        execute = client.return_value.table.return_value.select.return_value.in_.return_value.execute
+        execute.side_effect = [bad]
+        assert api_keys.get_api_key(KEY) is None
+
+
+def test_next_operation_observes_rotation_removal_and_recovery(monkeypatch):
+    monkeypatch.setattr(api_keys.settings, KEY, "environment-only")
+    monkeypatch.setattr(api_keys.settings, "VAULT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    initial, rotated = [encrypt_credentials({"value": s}) for s in ("first", "second")]
+    with patch("backend.database.get_supabase_client") as client:
+        execute = client.return_value.table.return_value.select.return_value.in_.return_value.execute
+        execute.side_effect = [records(initial), records(rotated), TimeoutError(), records(rotated), records()]
+        assert [api_keys.get_api_key(KEY) for _ in range(5)] == [
+            "first", "second", None, "second", "environment-only"]
+
+
+@pytest.mark.parametrize("operation", ["write", "remove"])
+def test_unconfirmed_key_write_never_reports_success(operation, monkeypatch):
+    monkeypatch.setattr(api_keys.settings, "VAULT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    table = MagicMock()
+    with patch("backend.database.get_supabase_client", return_value=NS(table=lambda _: table)):
+        if operation == "write":
+            table.upsert.return_value.execute.return_value = records("unexpected")
+            assert not api_keys.store_api_key(KEY, "synthetic")
+        else:
+            table.delete.return_value.eq.return_value.execute.return_value = records()
+            assert not api_keys.delete_api_key(KEY)
+
+
+@pytest.mark.asyncio
+async def test_missing_sdk_is_not_a_configured_provider():
+    statuses = {name: {"configured":True} for name in api_keys.MANAGED_KEYS}
+    config = {"llm_provider":"google", "llm_model":DEFAULTS["google"],
+              "llm_max_tokens":2048, "llm_temperature":0.1}
+    with patch("backend.api_keys.key_statuses", return_value=statuses), \
+         patch.object(settings, "get_general_settings", return_value=config), \
+         patch("importlib.util.find_spec", side_effect=lambda name: object() if name=="google.genai" else None):
+        result = await admin.get_ai_config({})
+    assert result["providers_available"] == {"google":True, "anthropic":False, "openai":False}
+
+
+@pytest.mark.asyncio
+async def test_provider_mismatch_rejected_in_new_settings():
+    with pytest.raises(HTTPException) as exc:
+        await settings.update_general_settings(settings.GeneralSettingsUpdate(
+            llm_provider="google", llm_model=DEFAULTS["openai"]), {})
+    assert exc.value.status_code == 422

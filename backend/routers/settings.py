@@ -12,10 +12,9 @@ from ..dependencies import require_role
 from ..api_keys import (
     MANAGED_KEYS,
     get_api_key,
-    get_api_key_status,
+    key_statuses,
     store_api_key,
     delete_api_key,
-    invalidate_cache,
 )
 from ..config import settings
 from ..model_registry import DEFAULTS, resolve_model
@@ -53,14 +52,11 @@ async def list_api_keys(
     user: dict = Depends(require_role(["admin"]))
 ):
     """List all managed API keys with their configuration status."""
-    result = {}
-    for key_name, meta in MANAGED_KEYS.items():
-        status = get_api_key_status(key_name)
-        result[key_name] = {
-            **meta,
-            **status,
-        }
-    return {"keys": result}
+    try:
+        statuses = key_statuses()
+    except RuntimeError:
+        raise HTTPException(503, "Credential status unavailable") from None
+    return {"keys": {name: {**meta, **statuses[name]} for name, meta in MANAGED_KEYS.items()}}
 
 
 @router.put("/api-keys/{key_name}")
@@ -85,7 +81,7 @@ async def update_api_key(
     return {
         "success": True,
         "key": key_name,
-        "preview": f"****{value[-4:]}" if len(value) >= 4 else "****",
+        "preview": None,
     }
 
 
@@ -121,6 +117,8 @@ async def remove_api_key(
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
     success = delete_api_key(key_name)
+    if not success:
+        raise HTTPException(503, "Removal unconfirmed. Refresh the credential list.")
     logger.info("API key removed", key=key_name, by=user.get("email"))
     return {"success": success, "key": key_name}
 
@@ -225,6 +223,9 @@ async def update_general_settings(
         if provider not in DEFAULTS:
             raise HTTPException(422, "Unsupported provider")
         try:
+            # Legacy aliases remain readable, but new writes must explicitly match.
+            if (body.llm_model or "").strip() not in ("", DEFAULTS[provider]):
+                raise ValueError("Choose the registered model for this provider or leave it blank.")
             body.llm_model = resolve_model(provider, body.llm_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -251,9 +252,9 @@ async def update_general_settings(
 async def reload_settings(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Force reload API keys from the database."""
-    invalidate_cache()
-    return {"success": True, "message": "Settings cache invalidated"}
+    """Compatibility endpoint. Every operation now reads the current settings."""
+    await list_api_keys(user)
+    return {"success": True, "message": "Credential status refreshed"}
 
 
 # ============================================

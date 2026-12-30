@@ -63,6 +63,15 @@ async function main() {
   await denied(`select assign_profile_role('${viewer}','admin')`,/insufficient_privilege|permission denied/);
   await exec("update profiles set full_name='Viewer' where id=auth.uid()");
   assert.equal(await count('submissions'),0);
+  await exec("reset role; insert into system_settings(key,value) values ('api_key.SAMPLE','null');");
+  await asUser(admin);
+  assert.equal(await scalar("select count(*)::int from system_settings where key='api_key.SAMPLE'"),0);
+  await denied("insert into system_settings(key,value) values('api_key.OTHER','null')",/row-level security/);
+  await denied("insert into system_settings(key,value) values('llm_unregistered','null')",/row-level security/);
+  await exec("delete from system_settings where key in ('api_key.SAMPLE','llm_provider')");
+  await exec("reset role");
+  assert.equal(await scalar("select count(*)::int from system_settings where key in ('api_key.SAMPLE','llm_provider')"),2);
+  console.log('PASS credential rows restricted to server and model settings protected from generic writes');
   await asUser(admin);
   await exec(`select assign_profile_role('${viewer}','viewer')`);
   assert.equal(await count('activity_logs'),1);

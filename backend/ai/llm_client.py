@@ -5,7 +5,6 @@ Resolves API keys dynamically from the Settings UI (DB) with env-var fallback.
 """
 import asyncio
 import json
-import os
 from typing import Optional, Dict, Any
 import structlog
 
@@ -73,7 +72,7 @@ class LLMClient:
 
         elif self.provider == "google":
             try:
-                api_key = get_api_key("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+                api_key = get_api_key("GOOGLE_API_KEY")
                 if not api_key:
                     logger.warning("Google/Gemini API key not configured")
                     return

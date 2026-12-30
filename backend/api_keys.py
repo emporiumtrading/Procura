@@ -4,6 +4,7 @@ Checks database (system_settings) first, falls back to environment variables.
 API keys stored in DB are encrypted via the Fernet vault.
 """
 from typing import Optional
+import os
 import structlog
 
 from .config import settings
@@ -33,64 +34,22 @@ MANAGED_KEYS = {
     "ANTHROPIC_API_KEY": {
         "label": "Anthropic (Claude)",
         "category": "ai",
-        "description": "Primary LLM provider for AI qualification",
+        "description": "Optional model provider. Requires the Anthropic SDK.",
         "test_url": None,
     },
     "OPENAI_API_KEY": {
         "label": "OpenAI (GPT-4)",
         "category": "ai",
-        "description": "Fallback LLM provider",
+        "description": "Optional model provider. Requires the OpenAI SDK.",
         "test_url": None,
     },
     "GOOGLE_API_KEY": {
         "label": "Google (Gemini)",
         "category": "ai",
-        "description": "Alternative LLM provider",
+        "description": "Default model provider for the pilot build.",
         "test_url": None,
     },
 }
-
-# In-memory cache of DB-stored keys (refreshed on write or explicit reload)
-_db_key_cache: dict[str, str] = {}
-_cache_loaded = False
-
-
-def _load_db_keys() -> None:
-    """Load all API keys from system_settings into memory cache."""
-    global _db_key_cache, _cache_loaded
-    try:
-        from .database import get_supabase_client
-        from .security.vault import decrypt_credentials
-
-        client = get_supabase_client()
-        rows = (
-            client.table("system_settings")
-            .select("key, value")
-            .like("key", "api_key.%")
-            .execute()
-        )
-        _db_key_cache.clear()
-        for row in rows.data or []:
-            key_name = row["key"].replace("api_key.", "")
-            encrypted_value = row["value"]
-            if encrypted_value and encrypted_value.strip():
-                try:
-                    decrypted = decrypt_credentials(encrypted_value)
-                    _db_key_cache[key_name] = decrypted.get("value", "")
-                except Exception:
-                    logger.warning("Failed to decrypt stored API key", key=key_name)
-        _cache_loaded = True
-    except Exception as e:
-        logger.warning("Could not load API keys from DB", error=str(e)[:200])
-        _cache_loaded = True  # Don't retry on every call
-
-
-def invalidate_cache() -> None:
-    """Force reload of API keys from DB on next access."""
-    global _cache_loaded
-    _cache_loaded = False
-    _db_key_cache.clear()
-
 
 def _is_placeholder(value: Optional[str]) -> bool:
     if not value:
@@ -102,56 +61,63 @@ def _is_placeholder(value: Optional[str]) -> bool:
     return upper == "PLACEHOLDER" or "PLACEHOLDER" in upper or v.startswith("your-")
 
 
+def _stored_keys(names):
+    """Read one snapshot for this operation. Empty rows and failed reads are distinct."""
+    from .database import get_supabase_client
+    keys = [f"api_key.{name}" for name in names]
+    try:
+        rows = (get_supabase_client().table("system_settings").select("key,value")
+                .in_("key", keys).execute().data)
+        if not isinstance(rows, list):
+            raise ValueError("Missing key records")
+        values = {}
+        for row in rows:
+            if row["key"] not in keys or row["key"] in values:
+                raise ValueError("Unexpected key record")
+            values[row["key"]] = row["value"]
+        return values
+    except Exception as exc:
+        logger.warning("Key store unavailable", kind=type(exc).__name__)
+        return None
+
+
+def _resolve(name, rows):
+    """Only a confirmed absent override permits the configured environment fallback."""
+    if rows is None:
+        return None, "unavailable"
+    key = f"api_key.{name}"
+    if key in rows:
+        from .security.vault import decrypt_credentials
+        try:
+            value = decrypt_credentials(rows[key])["value"]
+            if not isinstance(value, str) or _is_placeholder(value):
+                raise ValueError("Invalid stored credential")
+            return value, "database"
+        except Exception:
+            logger.warning("Stored key unavailable", key=name)
+            return None, "unavailable"
+    value = getattr(settings, name, None)
+    if name == "GOOGLE_API_KEY" and _is_placeholder(value):
+        value = os.getenv("GEMINI_API_KEY")
+    return (None, None) if _is_placeholder(value) else (value, "environment")
+
+
 def get_api_key(key_name: str) -> Optional[str]:
-    """
-    Resolve an API key.
-    Priority: DB (encrypted in system_settings) > environment variable.
-    Returns None if key is not configured or is a placeholder.
-    """
-    global _cache_loaded
-
-    # 1. Check DB cache
-    if not _cache_loaded:
-        _load_db_keys()
-
-    db_value = _db_key_cache.get(key_name)
-    if db_value and not _is_placeholder(db_value):
-        return db_value
-
-    # 2. Fall back to environment variable
-    env_value = getattr(settings, key_name, None)
-    if env_value and not _is_placeholder(env_value):
-        return env_value
-
-    return None
+    if key_name not in MANAGED_KEYS:
+        return None
+    return _resolve(key_name, _stored_keys([key_name]))[0]
 
 
-def get_api_key_status(key_name: str) -> dict:
-    """Return status info for an API key (for the Settings UI)."""
-    if not _cache_loaded:
-        _load_db_keys()
-
-    db_value = _db_key_cache.get(key_name)
-    env_value = getattr(settings, key_name, None)
-
-    if db_value and not _is_placeholder(db_value):
-        return {
-            "configured": True,
-            "source": "database",
-            "preview": f"****{db_value[-4:]}" if len(db_value) >= 4 else "****",
-        }
-    elif env_value and not _is_placeholder(env_value):
-        return {
-            "configured": True,
-            "source": "environment",
-            "preview": f"****{env_value[-4:]}" if len(env_value) >= 4 else "****",
-        }
-    else:
-        return {
-            "configured": False,
-            "source": None,
-            "preview": None,
-        }
+def key_statuses() -> dict:
+    """Fetch settings once. Neither raw values nor key fragments leave the service."""
+    rows = _stored_keys(MANAGED_KEYS)
+    if rows is None:
+        raise RuntimeError("Key store unavailable")
+    statuses = {}
+    for name in MANAGED_KEYS:
+        value, source = _resolve(name, rows)
+        statuses[name] = {"configured": bool(value), "source": source, "preview": None}
+    return statuses
 
 
 def store_api_key(key_name: str, value: str, user_id: Optional[str] = None) -> bool:
@@ -161,32 +127,34 @@ def store_api_key(key_name: str, value: str, user_id: Optional[str] = None) -> b
     from datetime import datetime, timezone
 
     try:
+        if key_name not in MANAGED_KEYS or _is_placeholder(value):
+            return False
         encrypted = encrypt_credentials({"value": value})
         client = get_supabase_client()
-        client.table("system_settings").upsert({
+        result = client.table("system_settings").upsert({
             "key": f"api_key.{key_name}",
             "value": encrypted,
             "updated_by": user_id,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).execute()
 
-        # Update cache
-        _db_key_cache[key_name] = value
-        return True
-    except Exception as e:
-        logger.error("Failed to store API key", key=key_name, error=str(e)[:200])
+        row, = result.data
+        return row["key"] == f"api_key.{key_name}" and row["value"] == encrypted
+    except Exception as exc:
+        logger.error("Failed to store API key", key=key_name, kind=type(exc).__name__)
         return False
 
 
 def delete_api_key(key_name: str) -> bool:
-    """Remove a stored API key from system_settings."""
+    """Confirm removal of a stored override. An environment value may still exist."""
     from .database import get_supabase_client
-
+    if key_name not in MANAGED_KEYS:
+        return False
     try:
-        client = get_supabase_client()
-        client.table("system_settings").delete().eq("key", f"api_key.{key_name}").execute()
-        _db_key_cache.pop(key_name, None)
-        return True
-    except Exception as e:
-        logger.error("Failed to delete API key", key=key_name, error=str(e)[:200])
+        key = f"api_key.{key_name}"
+        result = get_supabase_client().table("system_settings").delete().eq("key", key).execute()
+        row, = result.data
+        return row["key"] == key
+    except Exception as exc:
+        logger.error("Failed to delete API key", key=key_name, kind=type(exc).__name__)
         return False

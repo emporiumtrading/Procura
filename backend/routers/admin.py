@@ -158,20 +158,24 @@ async def get_dashboard_metrics(
 
 @router.get("/settings")
 async def list_system_settings(
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """List all system settings"""
-    result = await db.client.table("system_settings").select("*").execute()
-    return {"settings": result.data}
+    result = client.table("system_settings").select("*").execute()
+    return {"settings": [row for row in result.data if not row["key"].startswith("api_key.")]}
 
 
 @router.get("/settings/{key}")
 async def get_system_setting(
     key: str,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Get a specific system setting"""
-    result = await db.client.table("system_settings").select("*").eq("key", key).execute()
+    if key.startswith("api_key."):
+        raise HTTPException(404, "Setting not found")
+    result = client.table("system_settings").select("*").eq("key", key).execute()
     if not result.data:
         raise HTTPException(status_code=404, detail="Setting not found")
     return result.data[0]
@@ -181,10 +185,13 @@ async def get_system_setting(
 async def update_system_setting(
     key: str,
     update: SystemSettingUpdate,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Update a system setting"""
-    result = await db.client.table("system_settings").upsert({
+    if key.startswith(("api_key.", "llm_")):
+        raise HTTPException(422, "Use the dedicated settings route")
+    result = client.table("system_settings").upsert({
         "key": key,
         "value": update.value,
         "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -192,16 +199,21 @@ async def update_system_setting(
     }).execute()
     
     logger.info("System setting updated", key=key, by=user.get("email"))
-    return result.data[0] if result.data else {"key": key, "value": update.value}
+    if not result.data:
+        raise HTTPException(503, "Settings write unconfirmed")
+    return result.data[0]
 
 
 @router.delete("/settings/{key}")
 async def delete_system_setting(
     key: str,
-    user: dict = Depends(require_role(["admin"]))
+    user: dict = Depends(require_role(["admin"])),
+    client: Client = Depends(get_request_supabase)
 ):
     """Delete a system setting"""
-    await db.client.table("system_settings").delete().eq("key", key).execute()
+    if key.startswith(("api_key.", "llm_")):
+        raise HTTPException(422, "Use the dedicated settings route")
+    client.table("system_settings").delete().eq("key", key).execute()
     return {"deleted": True}
 
 
@@ -428,16 +440,27 @@ async def get_ai_config(
 ):
     """Report the same database overrides and model resolution used in general settings."""
     from .settings import get_general_settings
-    from ..api_keys import get_api_key
+    from ..api_keys import key_statuses
+    from importlib.util import find_spec
     effective = await get_general_settings(user)
+    try:
+        statuses = key_statuses()
+    except RuntimeError:
+        raise HTTPException(503, "Credential status unavailable") from None
+    def installed(module):
+        try:
+            return find_spec(module) is not None
+        except (ValueError, ImportError):
+            return False
+    modules = {"google":"google.genai", "anthropic":"anthropic", "openai":"openai"}
     return {
         "provider": effective["llm_provider"],
         "model": effective["llm_model"],
         "max_tokens": effective["llm_max_tokens"],
         "temperature": effective["llm_temperature"],
         "providers_available": {
-            name: bool(get_api_key(name.upper()+"_API_KEY"))
-            for name in ("google","anthropic","openai")
+            name: statuses[name.upper()+"_API_KEY"]["configured"] and installed(module)
+            for name, module in modules.items()
         },
         "qualification_thresholds": {
             "auto_qualify_min_score": 70,
