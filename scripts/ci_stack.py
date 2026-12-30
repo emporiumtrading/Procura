@@ -30,6 +30,7 @@ os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABAS
                   ENVIRONMENT="test", BIND_HOST="127.0.0.1", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   VAULT_ENCRYPTION_KEY=Fernet.generate_key().decode(),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
+from backend.job_monitor import UploadMonitor, probe_uploads
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
 from scripts.ci_scanner import exercise_reload, version_fixture
@@ -248,7 +249,15 @@ def exercise(users):
     assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
     print("PASS absent scanner blocks upload before metadata and object writes",flush=True)
     assert call("GET","/health").json()["checks"]["uploads"] == "unavailable"
+    monitor = UploadMonitor()
+
+    def check_alert(state, event):
+        report = monitor.update(probe_uploads("127.0.0.1:8001"), time.monotonic())
+        assert report == {"component": "procura-uploads", "event": event, "state": state}
+
+    check_alert("unavailable", "blocked")
     with scanner(), version_fixture() as feed:
+        check_alert("stale", "blocked")
         health = call("GET","/health").json()
         assert health["status"] == "degraded" and health["checks"]["uploads"] == "stale"
         call("POST",path+"/files",officer,files={"file":("old.txt",b"stale","text/plain")},
@@ -256,6 +265,8 @@ def exercise(users):
         assert feed.scans == 0 and not current()["files"]
         assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
         feed.age = 1
+        check_alert("current", "recovered")
+        print("PASS upload monitor reported absent and stale definitions then recovery", flush=True)
         assert call("GET","/health").json()["checks"]["uploads"] == "current"
         print("PASS stale fixture definitions stop uploads before streaming, refreshed metadata restores service")
         call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
@@ -410,13 +421,16 @@ def check_restore(obj, sample, event):
     return recovered
 
 
-def outage():
+def outage(path, admin, event, portal, file_path, sample):
+    started = time.monotonic()
     container="supabase_rest_procura_ci"
     subprocess.run(["docker","stop","-t","4",container],check=True,stdout=subprocess.DEVNULL)
     try:
         call("GET","/health",expected=(503,))
+        detected = time.monotonic()
         call("GET","/live")
         wait_route(False)
+        withdrawn = time.monotonic()
         call("GET","/api/submissions",expected=(401,))
         print("PASS router withdrew traffic while API still accepted direct requests",flush=True)
     finally:
@@ -424,10 +438,34 @@ def outage():
     for _ in range(30):
         if httpx.get(api+"/health",trust_env=False).status_code==200:
             wait_route(True)
-            print("PASS PostgREST stop, readiness withdrawal, liveness and recovery",flush=True)
-            return
+            readmitted = time.monotonic()
+            break
         time.sleep(1)
-    raise RuntimeError("Readiness failed to recover")
+    else:
+        raise RuntimeError("Readiness failed to recover")
+
+    record = call("GET", path, admin).json()
+    confirmed, = record["handoffs"]
+    evidence, = portal.entries
+    assert record["status"] == "submitted" and confirmed["state"] == "confirmed"
+    assert confirmed["receipt"] == evidence["reference"]
+    assert confirmed["package_sha256"] == evidence["package_sha256"]
+    signed, = call("GET", "/api/audit-logs/export/json", admin).json()["logs"]
+    assert signed["id"] == event["id"] and signed["confirmation_hash"] == event["confirmation_hash"]
+    assert verify_audit_log(signed, event["confirmation_hash"])
+    assert call("GET", file_path, admin).content == sample
+    verified = time.monotonic()
+    report = {
+        "revision": os.environ["PROCURA_REVISION"], "synthetic": True,
+        "operator_acknowledged": False, "signed_receipts": 1, "attachment_verified": True,
+        "trigger_to_detection_ms": round((detected - started) * 1000),
+        "detection_to_withdrawal_ms": round((withdrawn - detected) * 1000),
+        "detection_to_readmission_ms": round((readmitted - detected) * 1000),
+        "detection_to_verified_ms": round((verified - detected) * 1000),
+    }
+    (work / "evidence" / "incident.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("PASS PostgREST stop, readiness withdrawal, liveness and recovery", flush=True)
+    print("PASS synthetic incident", json.dumps(report), flush=True)
 
 
 class SyntheticPortal:
@@ -516,7 +554,7 @@ def main():
         print("PASS changed object refused and verified recovery bytes readable through API",flush=True)
         wait_route(True)
         browser_check(users["viewer"])
-        outage()
+        outage(path, admin, event, portal, file_path, sample)
     finally:
         stop_api(process)
 

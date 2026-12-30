@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.automation.submission_engine import build_package, receipt_event, sha
+from backend.job_monitor import Monitor, UploadMonitor, probe_uploads
 from backend.model_registry import DEFAULTS, resolve_model
 from backend.readiness import readiness, job_freshness
 from backend.scanner import definition_state, scanner_state
@@ -116,6 +117,45 @@ class Contracts(unittest.TestCase):
             self.assertEqual(resolve_model(provider, "gemini-2.0-flash"), default)
             with self.assertRaises(ValueError):
                 resolve_model(provider, "unqualified-model")
+
+    def test_independent_alerts(self):
+        uploads, jobs = UploadMonitor(), Monitor()
+        self.assertEqual(uploads.update("current", 0)["event"], "ready")
+        self.assertEqual(jobs.update(("discovery",), 1)["event"], "stale")
+        self.assertEqual(uploads.update("disabled", 8),
+                         {"component":"procura-uploads", "event":"blocked", "state":"disabled"})
+        self.assertIsNone(uploads.update("disabled", 907))
+        self.assertEqual(jobs.update(("discovery",), 901)["event"], "stale")
+        self.assertEqual(uploads.update("disabled", 908)["event"], "blocked")
+        self.assertEqual(uploads.update("unverified", 909)["event"], "blocked")
+        self.assertEqual(uploads.update("current", 910)["event"], "recovered")
+        self.assertIsNone(uploads.update("current", 1900))
+        self.assertEqual(jobs.update((), 1900)["event"], "recovered")
+
+    def test_upload_monitor_rejects_invalid_responses(self):
+        with patch("backend.job_monitor.HTTPConnection") as connect:
+            conn = connect.return_value
+            response = conn.getresponse.return_value
+            for code, status, db, state, expected in [
+                (200, "healthy", "connected", "current", "current"),
+                (200, "degraded", "connected", "current", "current"),
+                (200, "degraded", "connected", "disabled", "disabled"),
+                (200, "degraded", "connected", "unverified", "unverified"),
+                (200, "healthy", "connected", "disabled", "monitor-unavailable"),
+                (200, "degraded", "connected", "private detail", "monitor-unavailable"),
+                (503, "degraded", "connected", "current", "monitor-unavailable"),
+                (200, "healthy", "unavailable", "current", "monitor-unavailable"),
+            ]:
+                response.status = code
+                body = {"status":status, "checks":{"database":db, "uploads":state}}
+                response.read.return_value = json.dumps(body).encode()
+                self.assertEqual(probe_uploads(), expected)
+            for raw in (b"null", b"{}", b"bad", b" "*8193):
+                response.read.return_value = raw
+                self.assertEqual(probe_uploads(), "monitor-unavailable")
+            conn.request.side_effect = TimeoutError("private detail")
+            self.assertEqual(probe_uploads(), "monitor-unavailable")
+            self.assertEqual(conn.close.call_count, conn.request.call_count)
 
     def test_recovery(self):
         config=NS(ENVIRONMENT="test",SCHEDULED_DISCOVERY=False,REDIS_URL="",CLAMD_HOST="",is_production=False)

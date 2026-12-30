@@ -44,6 +44,19 @@ class TestHealthEndpoint:
         assert "checks" in data
         assert "database" in data["checks"]
 
+    def test_disabled_uploads_degrade_health_without_withdrawing_reads(self, test_app, mock_supabase):
+        from unittest.mock import patch
+
+        with patch("backend.database.get_supabase_client", return_value=mock_supabase), \
+             patch("backend.main.app_settings.CLAMD_HOST", ""), \
+             patch("backend.main.app_settings.REDIS_URL", ""), \
+             patch("backend.main.app_settings.SCHEDULED_DISCOVERY", False):
+            response = test_app.get("/health")
+
+        assert response.status_code == 200
+        assert response.json()["checks"]["uploads"] == "disabled"
+        assert response.json()["status"] == "degraded"
+
     def test_health_reports_redis_connected_when_configured(self, test_app, mock_supabase):
         from unittest.mock import MagicMock, patch
 
@@ -52,6 +65,7 @@ class TestHealthEndpoint:
 
         with patch("backend.database.get_supabase_client", return_value=mock_supabase), \
              patch("backend.main.app_settings.REDIS_URL", "redis://localhost:6379/0"), \
+             patch("backend.readiness.scanner_state", return_value="current"), \
              patch("redis.from_url", return_value=fake_redis):
             data = test_app.get("/health").json()
 

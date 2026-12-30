@@ -42,7 +42,7 @@ async def readiness(settings, get_db, redis_factory):
     except Exception:
         checks["uploads"] = "unavailable"
     # Upload availability must not prevent receipt reconciliation and read-only access.
-    healthy = required and "unavailable" not in checks.values() and checks["uploads"] in ("disabled", "current")
+    healthy = required and "unavailable" not in checks.values() and checks["uploads"] == "current"
     body = {"status": "healthy" if healthy else "degraded",
             "checks": checks, "environment": settings.ENVIRONMENT}
     if REVISION:
