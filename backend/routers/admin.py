@@ -114,6 +114,8 @@ async def get_dashboard_metrics(
         connectors = await db.get_connectors()
         active_connectors = len([c for c in connectors if c.get("status") == "active"])
         total_connectors = len(connectors)
+        from .settings import get_general_settings
+        effective = await get_general_settings(user)
         
         return {
             "opportunities": {
@@ -138,8 +140,8 @@ async def get_dashboard_metrics(
             },
             "system": {
                 "environment": settings.ENVIRONMENT,
-                "llm_provider": settings.PROCURA_LLM_PROVIDER,
-                "llm_model": settings.LLM_MODEL,
+                "llm_provider": effective["llm_provider"],
+                "llm_model": effective["llm_model"],
                 "cache_enabled": True,
                 "redis_connected": await _check_redis(),
             },
@@ -424,16 +426,18 @@ async def trigger_discovery(
 async def get_ai_config(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Get AI configuration"""
+    """Report the same database overrides and model resolution used in general settings."""
+    from .settings import get_general_settings
+    from ..api_keys import get_api_key
+    effective = await get_general_settings(user)
     return {
-        "provider": settings.PROCURA_LLM_PROVIDER,
-        "model": settings.LLM_MODEL,
-        "max_tokens": settings.LLM_MAX_TOKENS,
-        "temperature": settings.LLM_TEMPERATURE,
+        "provider": effective["llm_provider"],
+        "model": effective["llm_model"],
+        "max_tokens": effective["llm_max_tokens"],
+        "temperature": effective["llm_temperature"],
         "providers_available": {
-            "google": bool(settings.GOOGLE_API_KEY and settings.GOOGLE_API_KEY != "PLACEHOLDER_API_KEY"),
-            "anthropic": bool(settings.ANTHROPIC_API_KEY and "PLACEHOLDER" not in (settings.ANTHROPIC_API_KEY or "")),
-            "openai": bool(settings.OPENAI_API_KEY and "PLACEHOLDER" not in (settings.OPENAI_API_KEY or ""))
+            name: bool(get_api_key(name.upper()+"_API_KEY"))
+            for name in ("google","anthropic","openai")
         },
         "qualification_thresholds": {
             "auto_qualify_min_score": 70,
@@ -447,27 +451,9 @@ async def get_ai_config(
 async def test_ai_connection(
     user: dict = Depends(require_role(["admin"]))
 ):
-    """Test AI connection"""
-    try:
-        from ..ai.llm_client import get_llm_client
-
-        client = get_llm_client()
-        test_prompt = "Respond with only the word 'connected' to confirm the connection is working."
-
-        response = await client.complete(test_prompt)
-
-        return {
-            "success": True,
-            "provider": client.provider,
-            "model": client.model,
-            "response_preview": response[:100] if response else None
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "provider": settings.PROCURA_LLM_PROVIDER,
-            "error": str(e)
-        }
+    """Require a validated synthetic response, using the configured provider."""
+    from ..ai.llm_client import check_structured_connection
+    return await check_structured_connection()
 
 
 # ============================================

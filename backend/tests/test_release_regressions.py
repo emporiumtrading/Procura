@@ -176,3 +176,20 @@ async def test_unknown_portal_is_never_contacted():
         result = await _run_connector_test({"name": "unapproved", "portal_url": "https://example.invalid"}, {})
         assert result[0] is False
         http.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,valid", [({"ready": True}, True), ({"ready": 1}, False),
+                                        ({"ready": False}, False), ("connected", False), (None, False)])
+async def test_admin_and_settings_share_structured_check(reply, valid):
+    from backend.routers.admin import test_ai_connection
+    from backend.routers.settings import test_api_key
+    client = NS(provider="google", model="synthetic", analyze_json=AsyncMock(return_value=reply))
+    with patch("backend.ai.llm_client.get_llm_client", return_value=client), \
+         patch("backend.routers.settings.get_api_key", return_value="synthetic"):
+        results = [await test_ai_connection({}), await test_api_key("GOOGLE_API_KEY", {})]
+        assert results[0] == results[1]
+        assert results[0]["success"] is valid
+        client.analyze_json.side_effect = RuntimeError("synthetic-sensitive-detail")
+        failed = await test_ai_connection({})
+        assert failed["success"] is False and "synthetic-sensitive-detail" not in str(failed)

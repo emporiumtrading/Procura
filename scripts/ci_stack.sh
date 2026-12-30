@@ -9,6 +9,7 @@ mkdir -m 700 "$work"
 cd "$work"
 supabase init --yes
 sed -i 's/^project_id = .*/project_id = "procura_ci"/' supabase/config.toml
+sed -i 's|^site_url = .*|site_url = "https://127.0.0.1:8443"|;s|^additional_redirect_urls = .*|additional_redirect_urls = ["https://127.0.0.1:8443/**"]|' supabase/config.toml
 supabase start -x studio,edge-runtime,realtime,logflare,vector,postgres-meta,imgproxy,supavisor > /dev/null
 umask 077
 supabase status -o json > "$work/stack.json"
@@ -43,4 +44,8 @@ for i in {1..20}; do
   sleep 1
 done
 nc -z 127.0.0.1 3310
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" \
+  -days 1 -subj /CN=127.0.0.1 2>/dev/null
+export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
+VITE_SUPABASE_URL=https://127.0.0.1:8443 VITE_API_URL=/api npm run build
 python -m scripts.ci_stack

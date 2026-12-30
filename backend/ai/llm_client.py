@@ -176,3 +176,17 @@ class LLMClient:
 def get_llm_client(provider: Optional[str] = None) -> LLMClient:
     """Get an LLM client with the latest settings."""
     return LLMClient(provider=provider)
+
+
+async def check_structured_connection(provider: Optional[str] = None) -> dict:
+    """Require an exact structured response and never echo model output or provider errors."""
+    try:
+        client = get_llm_client(provider)
+        result = await client.analyze_json('Respond with exactly {"ready":true}')
+        if not isinstance(result, dict) or set(result) != {"ready"} or result["ready"] is not True:
+            return {"success": False, "error": "Model response failed validation"}
+        return {"success": True, "provider": client.provider, "model": client.model,
+                "message": "Structured model response verified"}
+    except Exception as exc:
+        logger.warning("Model check unavailable", kind=type(exc).__name__)
+        return {"success": False, "error": "Provider unavailable"}

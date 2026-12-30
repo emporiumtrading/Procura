@@ -2,6 +2,8 @@
 begin;
 create policy workspace_tasks_read on submission_tasks for select to authenticated
  using (is_admin() or exists(select from submissions s where s.id=submission_id and s.owner_id=auth.uid()));
+revoke truncate, references, trigger on submissions, submission_files, approval_workflows,
+ submission_tasks, submission_runs, audit_logs, profiles, document_library from public,anon,authenticated;
 alter function public.get_user_role() set search_path=pg_catalog,public;
 alter function public.is_admin() set search_path=pg_catalog,public;
 revoke insert, update, delete on profiles from public, anon, authenticated;
@@ -19,7 +21,7 @@ begin
   insert into activity_logs(user_id,action,entity_type,entity_id,details)
     values(auth.uid(),'role_change','profiles',target,jsonb_build_object('role',desired));
 end $$;
-revoke all on function assign_profile_role(uuid,user_role) from public;
+revoke all on function assign_profile_role(uuid,user_role) from public,anon,authenticated;
 grant execute on function assign_profile_role(uuid,user_role) to authenticated;
 
 alter table submissions add column package_version bigint not null default 1;
@@ -76,10 +78,11 @@ begin
  select s.id,s.opportunity_id,now()+interval '1 day',s.owner_id
  where not exists(select 1 from follow_ups f where f.submission_id=s.id);
 end $$;
-revoke all on function seed_workspace(submissions) from public;
+revoke all on function seed_workspace(submissions) from public,anon,authenticated;
 create function public.init_workspace() returns trigger language plpgsql security definer
 set search_path=pg_catalog,public as $$
 begin perform seed_workspace(new); return new; end $$;
+revoke all on function init_workspace() from public,anon,authenticated;
 create trigger workspace_insert after insert on submissions for each row execute function init_workspace();
 -- Serialize retries for the same opportunity in both application entry points.
 -- A completed or ambiguous historical pursuit must be reconciled before reuse.
@@ -107,7 +110,7 @@ begin
  returning id into existing;
  return existing;
 end $$;
-revoke all on function open_workspace(jsonb) from public;
+revoke all on function open_workspace(jsonb) from public,anon,authenticated;
 grant execute on function open_workspace(jsonb) to authenticated,service_role;
 
 -- Do not infer approvals on old records. Leave ambiguous histories for reconciliation.
@@ -130,6 +133,7 @@ begin
  end if;
  return new;
 end $$;
+revoke all on function invalidate_reviews() from public,anon,authenticated;
 create trigger package_changed before update on submissions for each row execute function invalidate_reviews();
 create function public.file_version() returns trigger language plpgsql security definer
  set search_path=pg_catalog,public as $$
@@ -138,6 +142,7 @@ begin
  update submissions set package_version=package_version+1 where id=coalesce(new.submission_id,old.submission_id);
  return null;
 end $$;
+revoke all on function file_version() from public,anon,authenticated;
 create trigger file_changed after insert or update or delete on submission_files for each row execute function file_version();
 
 -- Service verifies scan results. Library policy remains single-organization.
@@ -168,7 +173,7 @@ begin
   'clean',old_record.version+1,coalesce(old_record.parent_id,previous),true,actor) returning * into result;
  return result;
 end $$;
-revoke all on function add_library_version(uuid,uuid,jsonb) from public;
+revoke all on function add_library_version(uuid,uuid,jsonb) from public,anon,authenticated;
 grant execute on function add_library_version(uuid,uuid,jsonb) to service_role;
 
 create function public.review_package(sid uuid, version_seen bigint, decision text, comment_text text)
@@ -192,7 +197,7 @@ begin
     else 'complete'::approval_status end where id=sid;
  else raise exception 'Invalid review order'; end if;
 end $$;
-revoke all on function review_package(uuid,bigint,text,text) from public;
+revoke all on function review_package(uuid,bigint,text,text) from public,anon,authenticated;
 grant execute on function review_package(uuid,bigint,text,text) to authenticated;
 
 create function public.prepare_filing(sid uuid, version_seen bigint, digest text, actor uuid) returns filing_handoffs
@@ -212,7 +217,7 @@ begin
  if h.package_sha256<>digest then raise exception 'Package mismatch'; end if;
  return h;
 end $$;
-revoke all on function prepare_filing(uuid,bigint,text,uuid) from public;
+revoke all on function prepare_filing(uuid,bigint,text,uuid) from public,anon,authenticated;
 -- Only the backend may attest a package digest. The service function below rechecks the actor.
 grant execute on function prepare_filing(uuid,bigint,text,uuid) to service_role;
 create function public.record_receipt(hid uuid, reference_text text) returns void
@@ -223,7 +228,7 @@ begin
  and get_user_role() in ('contract_officer','admin');
  if not found then raise exception 'Receipt must be reported by preparer once'; end if;
 end $$;
-revoke all on function record_receipt(uuid,text) from public;
+revoke all on function record_receipt(uuid,text) from public,anon,authenticated;
 grant execute on function record_receipt(uuid,text) to authenticated;
 
 create function public.confirm_filing(hid uuid, actor uuid, event jsonb, signature text) returns void
@@ -246,6 +251,6 @@ begin
  values(s.id,event->>'submission_ref',s.portal,'MANUAL_RECEIPT','CONFIRMED',h.receipt,event->'metadata',actor,signature);
  update follow_ups set portal_status='submitted',next_check_at=now()+interval '1 day' where submission_id=s.id;
 end $$;
-revoke all on function confirm_filing(uuid,uuid,jsonb,text) from public;
+revoke all on function confirm_filing(uuid,uuid,jsonb,text) from public,anon,authenticated;
 grant execute on function confirm_filing(uuid,uuid,jsonb,text) to service_role;
 commit;

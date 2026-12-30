@@ -152,6 +152,84 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
+def browser_check(account):
+    server = Path("nginx.conf").read_text().replace("http://backend:", "http://127.0.0.1:")
+    server = server.replace("/usr/share/nginx/html", str(Path("dist").resolve()))
+    server = server.replace("listen 80;", f"""listen 127.0.0.1:8443 ssl;
+    ssl_certificate {work}/cert.pem;
+    ssl_certificate_key {work}/key.pem;
+    location /auth/v1/ {{ proxy_pass http://127.0.0.1:54321; }}""")
+    conf = work / "nginx.conf"
+    conf.write_text(f"""pid {work}/nginx.pid;
+error_log stderr;
+events {{}}
+http {{
+include /etc/nginx/mime.types;
+access_log off;
+client_body_temp_path {work}/body;
+proxy_temp_path {work}/proxy;
+fastcgi_temp_path {work}/fastcgi;
+scgi_temp_path {work}/scgi;
+uwsgi_temp_path {work}/uwsgi;
+{server}
+}}
+""")
+    proxy = subprocess.Popen(["/usr/sbin/nginx", "-c", str(conf), "-g", "daemon off;"])
+    try:
+        time.sleep(.5)
+        assert proxy.poll() is None
+        subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
+            "email":account["email"],"password":account["password"]}),text=True,check=True)
+    finally:
+        stop(proxy)
+
+
+def check_restore(obj, sample, event):
+    # Only these four synthetic tables and one object leave the primary test namespace.
+    # Restore COPY data to separate empty tables inside this disposable CI database.
+    import re
+    tables = ["submissions","filing_handoffs","audit_logs","submission_files"]
+    backup = subprocess.check_output(["docker","exec","supabase_db_procura_ci","pg_dump",
+        "-U","postgres","-d","postgres","--data-only","--no-owner","--no-privileges",
+        *["--table=public."+t for t in tables]], text=True)
+    saved = call("GET",obj,service).content
+    assert saved == sample
+    started = time.monotonic()
+    sql("create schema ci_restore;"+"".join(
+        f"create table ci_restore.{t} as select * from public.{t} with no data;" for t in tables))
+    copies = re.findall(r"^COPY public\.(\w+) (\([^\n]+ FROM stdin;\n.*?^\\\.$)",backup,re.M|re.S)
+    assert sorted(name for name,_ in copies)==sorted(tables)
+    sql("begin;\n"+"".join(f"COPY ci_restore.{name} {body}\n" for name,body in copies)+"commit;\n")
+    for t in tables:
+        assert sql(f"select count(*) from ci_restore.{t}")=="1"
+    data=json.loads(sql("select row_to_json(a) from ci_restore.audit_logs a"))
+    assert data["id"] == event["id"] and verify_audit_log(data,data["confirmation_hash"])
+    digest=sql("select content_sha256 from ci_restore.submission_files")
+    recovered="/storage/v1/object/submission-files/ci-restore/"+secrets.token_hex(16)
+    call("POST",recovered,service,content=saved,headers={"Content-Type":"text/plain"})
+    assert hashlib.sha256(call("GET",recovered,service).content).hexdigest()==digest
+    assert sql("select state from ci_restore.filing_handoffs")=="confirmed"
+    assert sql("select status from ci_restore.submissions")=="submitted"
+    print("PASS synthetic table and object restore, verified signature and bytes, elapsed ms",
+          round((time.monotonic()-started)*1000),flush=True)
+
+
+def outage():
+    container="supabase_rest_procura_ci"
+    subprocess.run(["docker","stop","-t","4",container],check=True,stdout=subprocess.DEVNULL)
+    try:
+        call("GET","/health",expected=(503,))
+        call("GET","/live")
+    finally:
+        subprocess.run(["docker","start",container],check=True,stdout=subprocess.DEVNULL)
+    for _ in range(30):
+        if httpx.get(api+"/health",trust_env=False).status_code==200:
+            print("PASS PostgREST stop, readiness withdrawal, liveness and recovery",flush=True)
+            return
+        time.sleep(1)
+    raise RuntimeError("Readiness failed to recover")
+
+
 def main():
     users = bootstrap()
     process = launch()
@@ -179,7 +257,10 @@ def main():
         assert call("GET",path,officer).json()["status"] == "submitted"
         print("PASS API restart, independent receipt and signed JSON export with alteration rejection")
         call("POST","/auth/v1/logout",officer)
-        print("PASS local sign-out")
+        print("PASS local sign-out",flush=True)
+        check_restore(obj,sample,event)
+        browser_check(users["viewer"])
+        outage()
     finally:
         stop(process)
 

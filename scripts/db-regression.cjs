@@ -18,6 +18,7 @@ async function main() {
     create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb,created_at timestamptz default now());
     create function auth.uid() returns uuid language sql as $$ select nullif(current_setting('test.uid',true),'')::uuid $$;
     create function auth.role() returns text language sql as $$ select current_user::text $$;
+    alter default privileges in schema public grant execute on functions to authenticated,anon,service_role;
     alter default privileges in schema public grant all on tables to authenticated,anon,service_role;
   `);
   for(const file of fs.readFileSync('supabase/bootstrap.list','utf8').trim().split('\n')) {
@@ -44,6 +45,12 @@ async function main() {
     create policy fixture_broad_access on storage.objects using(true) with check(true);`);
   await exec(fs.readFileSync('supabase/private_storage.sql','utf8'));
   await exec("set role service_role; insert into storage.objects values('submission-files','demo'); reset role;");
+  for(const role of ['anon','authenticated']) {
+    for(const signature of ['prepare_filing(uuid,bigint,text,uuid)','confirm_filing(uuid,uuid,jsonb,text)',
+                            'add_library_version(uuid,uuid,jsonb)','seed_workspace(submissions)']) {
+      assert.equal(await scalar(`select has_function_privilege('${role}','${signature}','EXECUTE')`),false);
+    }
+  }
   const asUser = id => exec(`reset role; set test.uid='${id}'; set role authenticated;`);
   const denied = async (sql, pattern) => assert.rejects(db.query(sql),pattern);
   const count = table => scalar('select count(*)::int from '+table);

@@ -140,13 +140,8 @@ async def test_api_key(
 
     try:
         if key_name in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"}:
-            from ..ai.llm_client import get_llm_client
-            client = get_llm_client(key_name.split("_")[0].lower())
-            result = await client.analyze_json('Respond with exactly {"ready":true}')
-            if result != {"ready": True}:
-                return {"success": False, "error": "Model response failed validation"}
-            return {"success": True, "provider": client.provider, "model": client.model,
-                    "message": "Structured model response verified"}
+            from ..ai.llm_client import check_structured_connection
+            return await check_structured_connection(key_name.split("_")[0].lower())
 
         elif key_name == "GOVCON_API_KEY":
             import httpx

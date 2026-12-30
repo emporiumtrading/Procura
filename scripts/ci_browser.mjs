@@ -1,0 +1,82 @@
+// Production Vite output behind a local TLS proxy. No session injection or external service.
+import { URL } from 'node:url';
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { env, stdout } from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
+
+assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
+const root = 'https://127.0.0.1:8443';
+const account = JSON.parse(readFileSync(0, 'utf8'));
+const {fetch} = globalThis;
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on('console', (msg) => {
+    if (/Content Security Policy|blocked by CORS|Refused to (load|connect)/i.test(msg.text())) {
+      errors.push(msg.type());
+    }
+  });
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== root) return route.abort();
+    // Don't fetch news from upstream publishers during an account test.
+    if (url.pathname.startsWith('/api/feeds/')) return route.fulfill({json: {data: []}});
+    return route.continue();
+  });
+  const submit = name => page.getByRole('button', {name, exact:true}).click();
+  const email = () => page.getByPlaceholder('Email address').fill(account.email);
+  const login = async (password) => {
+    await page.goto(root);
+    await email();
+    await page.getByPlaceholder('Password', {exact:true}).fill(password);
+    await submit('Sign In');
+    await page.waitForURL('**/#/dashboard');
+    await page.getByTitle('Sign out').waitFor();
+    await page.reload();
+    await page.getByTitle('Sign out').waitFor();
+    await page.goto(root + '/#/admin');
+    await page.waitForURL('**/#/access-denied');
+    await page.getByTitle('Sign out').click();
+    await page.getByRole('heading', {name:'Welcome back'}).waitFor();
+    await page.goto(root + '/#/workspace/fixture');
+    await page.getByRole('heading', {name:'Welcome back'}).waitFor();
+  };
+  await login(account.password);
+  stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
+  await page.getByText('Forgot password?').click();
+  await email();
+  await submit('Send Reset Link');
+  await page.getByText('Password reset email sent!').waitFor();
+  const inbox = 'http://127.0.0.1:54324/api/v1';
+  let link;
+  for (let count=0;count<20 && !link;count++) {
+    const mail = await (await fetch(inbox+'/messages')).json();
+    const message = mail.messages?.find(m=>m.To.some(t=>t.Address===account.email));
+    if(message) {
+      const item = await (await fetch(inbox+'/message/'+message.ID)).json();
+      link = item.HTML.match(/href="([^"]*\/verify\?[^"]*)"/i)?.[1]?.replaceAll('&amp;', '&');
+    }
+    if(!link) await delay(500);
+  }
+  if (!link || new URL(link).origin !== 'http://127.0.0.1:54321') throw new Error('Local verification link missing');
+  const response = await fetch(link, {redirect:'manual'});
+  const target = response.headers.get('location');
+  if(!target || new URL(target).origin !== root) throw new Error('Unexpected recovery origin');
+  await page.goto(target).catch(()=>{ throw new Error('Recovery navigation failed'); });
+  const password = randomBytes(20).toString('hex')+'Z7!a';
+  await page.getByPlaceholder(/^Min\. 12/).fill(password);
+  await page.getByPlaceholder('Repeat password').fill(password);
+  await submit('Update Password');
+  await page.getByText('Password updated. Please sign in again.').waitFor();
+  await page.waitForFunction("!window.localStorage.getItem('procura-auth-token')");
+  await login(password);
+  assert.deepEqual(errors,[]);
+  stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
+} finally {
+  await browser.close();
+}
