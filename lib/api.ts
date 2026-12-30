@@ -3,7 +3,7 @@
  * Handles all communication with the backend API
  */
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 interface APIResponse<T> {
   data?: T;
@@ -57,9 +57,7 @@ class ProcuraAPI {
           headers,
           body: body ? JSON.stringify(body) : undefined,
           signal: controller.signal,
-        });
-
-        clearTimeout(timeoutId);
+        }).finally(() => clearTimeout(timeoutId));
 
         const contentType = response.headers.get('content-type') || '';
         const data = contentType.includes('application/json') ? await response.json() : null;
@@ -93,6 +91,9 @@ class ProcuraAPI {
           };
         }
 
+        if (data === null && response.status !== 204) {
+          return { error: 'Expected a JSON API response', status: response.status };
+        }
         const parsed = data as Record<string, unknown> | null;
         if (parsed?.success === false || parsed?.status === 'failed') {
           return {

@@ -12,7 +12,7 @@ export default defineConfig(({ mode, command }) => {
       throw new Error('Missing public Supabase configuration');
     }
     const allowed = ['/api', 'https://procura-backend-ozd2.onrender.com/api'];
-    if (!allowed.includes(env.VITE_API_URL)) {
+    if (!allowed.includes(env.VITE_API_URL) || (env.VERCEL && env.VITE_API_URL === '/api')) {
       throw new Error('Set VITE_API_URL to an approved API origin');
     }
   }
@@ -24,6 +24,7 @@ export default defineConfig(({ mode, command }) => {
       },
     },
     server: {
+      proxy: { '/api': 'http://localhost:8001' },
       port: 3000,
       host: '0.0.0.0',
     },

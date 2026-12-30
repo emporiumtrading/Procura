@@ -20,7 +20,14 @@ def scan(payload):
                 sock.sendall(struct.pack("!I", len(part)) + part)
             sock.sendall(struct.pack("!I", 0))
             with sock.makefile("rb") as stream:
-                response = stream.read(1024).split(b"\0", 1)[0]
+                response = bytearray()
+                while len(response) < 1024:
+                    part = stream.read(1)
+                    if not part or part == b"\0":
+                        break
+                    response.extend(part)
+                if part != b"\0":
+                    raise HTTPException(503, "File scan incomplete")
     except OSError:
         raise HTTPException(503, "File scanner unavailable") from None
     if response.endswith(b" FOUND"):

@@ -245,7 +245,7 @@ const SubmissionWorkspace: React.FC = () => {
       setError(null);
 
       try {
-        const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+        const apiBase = import.meta.env.VITE_API_URL || '/api';
         for (let i = 0; i < files.length; i++) {
           const formData = new FormData();
           formData.append('file', files[i]);

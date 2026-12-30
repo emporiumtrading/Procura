@@ -279,6 +279,7 @@ def live():
     return {"status": "alive"}
 
 
+@app.get("/api/health", include_in_schema=False)
 @app.get("/health", tags=["Health"])
 async def health_check():
     import redis

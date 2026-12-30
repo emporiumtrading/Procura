@@ -24,7 +24,7 @@ jobs:
       - name: Prepare dependency and formatting patch for review
         run: |
           rm package-lock.json
-          npm install --ignore-scripts --no-audit
+          npx --yes npm@10.9.4 install --ignore-scripts --no-audit || npx --yes npm@11 install --ignore-scripts --no-audit || npm install --legacy-peer-deps --ignore-scripts --no-audit
           npm audit --audit-level=high || echo "Review advisories"
           cp package-lock.json dependencies.patch
           npx --no-install prettier --write "**/*.{ts,tsx,js,jsx,json,css,md}"

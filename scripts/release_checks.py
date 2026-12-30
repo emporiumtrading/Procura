@@ -97,11 +97,11 @@ class Contracts(unittest.TestCase):
             uploads=NS(**runpy.run_path("backend/security/uploads.py"))
             with patch("socket.create_connection") as connection:
                 stream=connection.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
-                for verdict in [b"stream: sample FOUND\0", b"ERROR\0", b""]:
-                    stream.read.return_value=verdict
+                for verdict in [b"stream: sample FOUND\0", b"ERROR\0", b"", b"stream: OK", b"x"*1025]:
+                    stream.read.side_effect=io.BytesIO(verdict).read
                     with self.assertRaises(Rejected):
                         uploads.scan(b"sample")
-                stream.read.return_value=b"stream: OK\0"
+                stream.read.side_effect=io.BytesIO(b"stream: OK\0").read
                 uploads.scan(b"sample")
                 connection.side_effect=TimeoutError()
                 with self.assertRaises(Rejected):

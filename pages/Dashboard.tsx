@@ -110,7 +110,7 @@ const useDashboardLayoutMode = (ref: React.RefObject<HTMLElement | null>) => {
   return mode;
 };
 
-const BACKEND_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8001/api').replace(
+const BACKEND_BASE = (import.meta.env.VITE_API_URL || '/api').replace(
   /\/api$/,
   ''
 );
