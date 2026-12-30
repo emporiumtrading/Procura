@@ -99,6 +99,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Resolve compatible pytest update candidates without installing them
+        run: |
+          mkdir "$RUNNER_TEMP/pytest-review"
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/pytest-review" "pytest>=9.0.3,<10" "pytest-asyncio>=1.2,<2"
+          (cd "$RUNNER_TEMP/pytest-review" && sha256sum *.whl)
       - name: Match runtime and test declarations to the reviewed Linux wheel sets
         run: python scripts/ci_wheels.py
       - name: Audit npm dependencies
