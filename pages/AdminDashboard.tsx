@@ -66,6 +66,7 @@ interface DiscoverySource {
 interface AIConfig {
   provider: string;
   model: string;
+  model_approved?: boolean;
   providers_available?: Record<string, boolean>;
   qualification_threshold?: number;
   auto_qualify_above?: number;
@@ -1438,10 +1439,12 @@ const AdminDashboard: React.FC = () => {
                       </div>
                     </div>
                     <p className="mt-3 text-sm text-gray-500" role="status">
-                      {aiConfig.providers_available?.[aiConfig.provider] &&
-                      aiConfig.model !== 'unavailable'
-                        ? 'Key and SDK configured. Verify the model response in Settings before use.'
-                        : 'Model unavailable. Check the model, provider key and installed SDK.'}
+                      {!aiConfig.model_approved
+                        ? 'Model access is disabled until this deployment approves the provider and model.'
+                        : aiConfig.providers_available?.[aiConfig.provider] &&
+                            aiConfig.model !== 'unavailable'
+                          ? 'Key and SDK configured. Verify the model response in Settings before use.'
+                          : 'Model unavailable. Check the model, provider key and installed SDK.'}
                     </p>
                   </div>
 

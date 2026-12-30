@@ -344,6 +344,9 @@ jobs:
             done
           } | tee image-ids.txt
           docker run --rm --entrypoint python procura-backend -c "from backend.automation.submission_engine import build_package"
+      - name: Verify manifests and layers in an isolated loopback registry
+        shell: bash
+        run: python3 scripts/ci_registry.py | tee -a image-ids.txt
       - uses: actions/upload-artifact@v4
         with:
           name: tested-image-ids

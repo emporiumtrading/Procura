@@ -13,7 +13,7 @@ async def rehearse(oid, sid, officer):
             or os.environ.get("SUPABASE_URL") != "http://127.0.0.1:54321"):
         raise RuntimeError("Use the isolated CI database only")
 
-    from backend.ai.llm_client import check_structured_connection
+    from backend.ai.llm_client import check_structured_connection, settings
     from backend.ai.proposal_generator import SECTION_NAMES
     from backend.ai.qualification import qualify_opportunity
     from backend.database import get_supabase_user_client
@@ -62,7 +62,12 @@ async def rehearse(oid, sid, officer):
 
     with patch.object(socket.socket, "connect", local_connect), \
          patch.object(httpx.Client, "send", synthetic_send), \
-         patch("backend.ai.llm_client.get_api_key", return_value="fixture-key"):
+         patch("backend.ai.llm_client.get_api_key", return_value="fixture-key") as key, \
+         patch.object(settings, "PROCURA_APPROVED_MODEL", ""):
+        assert (await check_structured_connection())["success"] is False
+        key.assert_not_called()
+        settings.PROCURA_APPROVED_MODEL = "google/" + model
+        print("PASS unapproved model blocked before credential access, synthetic approval scoped to fixture")
         answers.append(('"ready":true', '{"ready":true}', "STOP"))
         ready = await check_structured_connection()
         assert ready["success"] and ready["model"] == model and not answers

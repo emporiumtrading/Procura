@@ -195,7 +195,8 @@ def check_provider_settings(admin, officer):
         listed = call("GET", path, admin).json()["keys"][key]
         assert listed["configured"] and listed["source"] == "database" and listed["preview"] is None
         assert value not in json.dumps(listed)
-        assert call("GET", "/api/admin/ai/config", admin).json()["providers_available"]["google"]
+        model = call("GET", "/api/admin/ai/config", admin).json()
+        assert model["providers_available"]["google"] and not model["model_approved"]
     assert not call("GET", direct, admin).json()
     assert not any(row["key"].startswith("api_key.") for row in call("GET","/api/admin/settings",admin).json()["settings"])
     call("GET",internal,admin,expected=(404,))

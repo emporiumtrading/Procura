@@ -440,6 +440,7 @@ async def get_ai_config(
 ):
     """Report the same database overrides and model resolution used in general settings."""
     from .settings import get_general_settings
+    from ..ai.llm_client import approved_model
     from ..api_keys import key_statuses
     from importlib.util import find_spec
     effective = await get_general_settings(user)
@@ -458,6 +459,7 @@ async def get_ai_config(
         "model": effective["llm_model"],
         "max_tokens": effective["llm_max_tokens"],
         "temperature": effective["llm_temperature"],
+        "model_approved": approved_model(effective["llm_provider"], effective["llm_model"]),
         "providers_available": {
             name: statuses[name.upper()+"_API_KEY"]["configured"] and installed(module)
             for name, module in modules.items()

@@ -28,6 +28,8 @@ services:
         sync: false
 
       # ── LLM – Google Gemini (free tier) ──
+      - key: PROCURA_APPROVED_MODEL
+        value: ""
       - key: PROCURA_LLM_PROVIDER
         value: google
       - key: LLM_MODEL

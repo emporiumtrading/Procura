@@ -15,6 +15,13 @@ from ..model_registry import resolve_model
 logger = structlog.get_logger()
 
 
+def approved_model(provider: str, model: str) -> bool:
+    """Only the exact resolved provider and model may send requests."""
+    from ..model_registry import DEFAULTS
+    return (provider in DEFAULTS and DEFAULTS[provider] == model
+            and settings.PROCURA_APPROVED_MODEL == f"{provider}/{model}")
+
+
 def model_settings():
     """Take one settings snapshot. A failed read must not switch providers."""
     from ..database import get_supabase_client
@@ -40,6 +47,8 @@ class LLMClient:
         config = model_settings()
         self.provider = provider or config["llm_provider"]
         self.model = resolve_model(self.provider, config["llm_model"])
+        if not approved_model(self.provider, self.model):
+            raise RuntimeError("Model not approved for this deployment")
         self.temperature = config["llm_temperature"]
         self.max_tokens = config["llm_max_tokens"]
         self._client = None

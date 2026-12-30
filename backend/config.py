@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     GOOGLE_API_KEY: Optional[str] = None
     
+    # Deployment policy. A database setting or key alone cannot authorize egress.
+    PROCURA_APPROVED_MODEL: str = ""
+
     # LLM Settings
     LLM_MODEL: str = DEFAULTS["google"]
     LLM_MAX_TOKENS: int = 2048

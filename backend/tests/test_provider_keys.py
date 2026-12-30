@@ -70,3 +70,30 @@ async def test_provider_mismatch_rejected_in_new_settings():
         await settings.update_general_settings(settings.GeneralSettingsUpdate(
             llm_provider="google", llm_model=DEFAULTS["openai"]), {})
     assert exc.value.status_code == 422
+
+
+@pytest.mark.parametrize("policy", ["", "*", "openai/" + DEFAULTS["openai"],
+                                    "google/old-version", "google/" + DEFAULTS["google"] + " "])
+@pytest.mark.asyncio
+async def test_model_policy_applies_before_key_and_sdk(policy, monkeypatch):
+    from backend.ai import llm_client
+    monkeypatch.setattr(llm_client.settings, "PROCURA_APPROVED_MODEL", policy)
+    config = dict(llm_provider="google", llm_model="", llm_max_tokens=100, llm_temperature=0.2)
+    with patch.object(llm_client, "model_settings", return_value=config), \
+         patch.object(llm_client.LLMClient, "_init_client") as init:
+        with pytest.raises(RuntimeError, match="not approved"):
+            llm_client.LLMClient()
+        assert (await llm_client.check_structured_connection("google"))["success"] is False
+        init.assert_not_called()
+
+
+def test_model_policy_pins_resolved_identity(monkeypatch):
+    from backend.ai import llm_client
+    monkeypatch.setattr(llm_client.settings, "PROCURA_APPROVED_MODEL", "google/" + DEFAULTS["google"])
+    config = dict(llm_provider="google", llm_model="", llm_max_tokens=100, llm_temperature=0.2)
+    with patch.object(llm_client, "model_settings", return_value=config), \
+         patch.object(llm_client.LLMClient, "_init_client") as init:
+        assert llm_client.LLMClient().model == DEFAULTS["google"]
+        with pytest.raises(RuntimeError, match="not approved"):
+            llm_client.LLMClient("openai")
+        init.assert_called_once()
