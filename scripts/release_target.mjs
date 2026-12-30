@@ -38,3 +38,62 @@ export function checkDraft(draft, id) {
     throw new Error('Expected a fresh synthetic officer draft');
   }
 }
+
+// State is local to a single browser run. No upload can precede the checked draft,
+// and a lost acknowledgment does not authorize a second write.
+export function fixtureGuard({root, auth, account, revision}, environment) {
+  let phase = 'preflight';
+  let officer;
+  return {
+    ready(frontend, health) {
+      if (phase !== 'preflight') throw new Error('Unexpected deployment check');
+      checkTarget(revision, frontend, health, environment);
+      phase = 'login';
+    },
+    identify(login, profile) {
+      if (phase !== 'identity' || !login?.user?.id || profile?.success !== true ||
+          profile.data?.id !== login.user.id || profile.data.role !== 'contract_officer' ||
+          profile.data.email !== account.email || login.user.email !== account.email) {
+        throw new Error('Expected the synthetic officer identity');
+      }
+      officer = profile.data.id;
+      phase = 'draft';
+    },
+    authorize(draft) {
+      if (phase !== 'draft' || draft?.owner_id !== officer) throw new Error('Wrong fixture owner');
+      checkDraft(draft, account.sid);
+      phase = 'upload';
+    },
+    downloaded() {
+      if (phase !== 'sent') throw new Error('Upload was not observed');
+      phase = 'logout';
+    },
+    permit(method, target) {
+      const url = new URL(target);
+      if (url.username || url.password) return false;
+      if (url.pathname.startsWith('/auth/v1/')) {
+        if (url.origin !== auth) return false;
+        if (method === 'OPTIONS' || (method === 'GET' && url.pathname === '/auth/v1/user')) return true;
+        if (method !== 'POST') return false;
+        if (phase === 'login' && url.pathname === '/auth/v1/token' &&
+            url.searchParams.get('grant_type') === 'password') {
+          phase = 'identity';
+          return true;
+        }
+        if (phase === 'logout' && url.pathname === '/auth/v1/logout') {
+          phase = 'done';
+          return true;
+        }
+        return false;
+      }
+      if (url.origin !== root) return false;
+      if (method === 'GET' || method === 'HEAD') return true;
+      if (phase === 'upload' && method === 'POST' &&
+          url.href === root + '/api/submissions/' + account.sid + '/files') {
+        phase = 'sent';
+        return true;
+      }
+      return false;
+    },
+  };
+}

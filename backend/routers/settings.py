@@ -132,16 +132,18 @@ async def test_api_key(
     if key_name not in MANAGED_KEYS:
         raise HTTPException(status_code=400, detail=f"Unknown API key: {key_name}")
 
-    resolved = get_api_key(key_name)
-    if not resolved:
-        return {"success": False, "error": "API key not configured"}
-
     try:
-        if key_name in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"}:
+        # The model client checks the deployment policy before it reads a key.
+        # A preliminary lookup here would decrypt a disabled provider and race rotation.
+        if MANAGED_KEYS[key_name]["category"] == "ai":
             from ..ai.llm_client import check_structured_connection
             return await check_structured_connection(key_name.split("_")[0].lower())
 
-        elif key_name == "GOVCON_API_KEY":
+        resolved = get_api_key(key_name)
+        if not resolved:
+            return {"success": False, "error": "API key not configured"}
+
+        if key_name == "GOVCON_API_KEY":
             import httpx
             async with httpx.AsyncClient(timeout=10) as client:
                 resp = await client.get(

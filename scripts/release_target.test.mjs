@@ -33,3 +33,51 @@ test('upload requires an empty fixture with no earlier handoff', () => {
     assert.throws(() => checkDraft({...draft,...change},'id'));
   }
 });
+
+import { fixtureGuard } from './release_target.mjs';
+
+const target = stage(config);
+const loginUrl = target.auth + '/auth/v1/token?grant_type=password';
+const fileUrl = root + '/api/submissions/' + target.account.sid + '/files';
+const user = {email:target.account.email, id:'officer'};
+const profile = {success:true, data:{...user,role:'contract_officer'}};
+const fixture = {id:target.account.sid, owner_id:user.id, status:'draft',portal:'fixture',
+  opportunity:{external_ref:'SYN-001',agency:'Fixture'},files:[],handoffs:[]};
+function start() {
+  const guard = fixtureGuard(target, 'staging');
+  const {revision} = target;
+  assert.equal(guard.permit('POST', loginUrl), false);
+  guard.ready({revision}, {environment:'staging', revision, status:'healthy', checks:{database:'connected',uploads:'current'}});
+  assert.equal(guard.permit('POST', loginUrl), true);
+  assert.equal(guard.permit('POST', loginUrl), false);
+  return guard;
+}
+test('upload requires the session, server role and draft owner to agree', () => {
+  for (const change of [{role:'admin'}, {role:'viewer'}, {id:'someone-else'}, {email:'other@example.com'}]) {
+    const guard = start();
+    assert.throws(() => guard.identify({user}, {success:true,data:{...profile.data,...change}}));
+    assert.equal(guard.permit('POST', fileUrl),false);
+  }
+  const guard = start();
+  guard.identify({user},profile);
+  assert.throws(() => guard.authorize({...fixture,owner_id:'another'}));
+  assert.equal(guard.permit('POST',fileUrl),false);
+});
+test('only one upload to the reviewed draft and one logout are permitted', () => {
+  const guard = start();
+  const logout = target.auth + '/auth/v1/logout?scope=global';
+  guard.identify({user},profile);
+  assert.equal(guard.permit('POST',fileUrl),false);
+  guard.authorize(fixture);
+  for (const url of [logout, fileUrl+'?other',fileUrl.replace(config.FIXTURE_ID,'other'),
+    root+'/auth/v1/token', target.auth+'/auth/v1/signup',root+'/api/submissions',root+'/api/admin/ai/test']) {
+    assert.equal(guard.permit('POST',url),false);
+  }
+  assert.equal(guard.permit('GET','https://other.example.org/'),false);
+  assert.equal(guard.permit('POST',fileUrl),true);
+  assert.equal(guard.permit('POST',fileUrl),false);
+  guard.downloaded();
+  assert.equal(guard.permit('POST',logout),true);
+  assert.equal(guard.permit('POST',logout),false);
+  assert.equal(guard.permit('POST',fileUrl),false);
+});

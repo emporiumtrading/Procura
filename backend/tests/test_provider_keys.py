@@ -97,3 +97,28 @@ def test_model_policy_pins_resolved_identity(monkeypatch):
         with pytest.raises(RuntimeError, match="not approved"):
             llm_client.LLMClient("openai")
         init.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", list(DEFAULTS))
+async def test_settings_connection_denied_before_decryption(provider, monkeypatch):
+    from backend.ai import llm_client
+    monkeypatch.setattr(llm_client.settings, "PROCURA_APPROVED_MODEL", "")
+    config = dict(llm_provider=provider, llm_model="", llm_max_tokens=100, llm_temperature=0.2)
+    with patch.object(llm_client, "model_settings", return_value=config), \
+         patch.object(settings, "get_api_key") as early, \
+         patch.object(llm_client, "get_api_key") as sdk_key:
+        result = await settings.test_api_key(provider.upper() + "_API_KEY", {})
+        assert result == {"success": False, "error": "Provider unavailable"}
+        early.assert_not_called()
+        sdk_key.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_discovery_test_still_checks_credential_before_use():
+    with patch.object(settings, "get_api_key", return_value=None) as read, \
+         patch("httpx.AsyncClient") as http:
+        assert await settings.test_api_key("NEWS_API_KEY", {}) == {
+            "success": False, "error": "API key not configured"}
+        read.assert_called_once_with("NEWS_API_KEY")
+        http.assert_not_called()

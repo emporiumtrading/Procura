@@ -8,7 +8,7 @@ import { Buffer } from 'node:buffer';
 import process, { env, stdout } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { stage, checkDraft, checkTarget } from './release_target.mjs';
+import { stage, fixtureGuard } from './release_target.mjs';
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
 const hosted = env.PROCURA_STAGING_CHECK === 'yes';
 const {root, auth, account, revision} = hosted ? stage(env) : {
@@ -29,22 +29,37 @@ try {
       errors.push(msg.type());
     }
   });
-  await page.route('**/*', async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== root && !(url.origin === auth && url.pathname.startsWith('/auth/v1/'))) return route.abort();
-    if (hosted && route.request().method() !== 'GET' &&
-        !url.pathname.startsWith('/auth/v1/') &&
-        !(url.origin === root && url.pathname === '/api/submissions/'+account.sid+'/files' &&
-          route.request().method() === 'POST')) return route.abort();
-    // Don't fetch news from upstream publishers during an account test.
-    if (url.pathname.startsWith('/api/feeds/')) return route.fulfill({json: {data: []}});
-    if (hosted && !route.request().isNavigationRequest()) {
-      const response = await route.fetch({maxRedirects:0});
-      if (response.status() >= 300 && response.status() < 400) return route.abort();
-      return route.fulfill({response});
-    }
-    return route.continue();
-  });
+  const guard = account.sid && !account.packageSha
+    ? fixtureGuard({root, auth, account, revision}, hosted ? 'staging' : 'test')
+    : null;
+  if (guard) {
+    // Let Chromium handle the actual TLS, preflight and response. Inspect every
+    // request, including redirect hops. Never replay a request via route.fetch.
+    const session = await page.context().newCDPSession(page);
+    session.on('Fetch.requestPaused', async ({requestId, request, redirectedRequestId}) => {
+      const url = new URL(request.url);
+      if (redirectedRequestId || !guard.permit(request.method, request.url)) {
+        errors.push('unexpected request');
+        await session.send('Fetch.failRequest', {requestId, errorReason:'BlockedByClient'});
+      } else if (url.origin === root && url.pathname.startsWith('/api/feeds/')) {
+        await session.send('Fetch.fulfillRequest', {requestId, responseCode:200,
+          responseHeaders:[{name:'Content-Type',value:'application/json'}],
+          body:Buffer.from('{"data":[]}').toString('base64')});
+      } else {
+        await session.send('Fetch.continueRequest', {requestId});
+      }
+    });
+    await session.send('Fetch.enable', {patterns:[{urlPattern:'*',requestStage:'Request'}]});
+  } else {
+    // Other browser scenarios run exclusively on the local CI stack.
+    assert.ok(!hosted);
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== root) return route.abort();
+      if (url.pathname.startsWith('/api/feeds/')) return route.fulfill({json:{data:[]}});
+      return route.continue();
+    });
+  }
   const waitForSession = async (expected) => {
     // Observe the browser context without evaluating a script inside the release page.
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -59,7 +74,7 @@ try {
   const submit = name => page.getByRole('button', {name, exact:true}).click();
   const email = () => page.getByPlaceholder('Email address').fill(account.email);
   const login = async (password) => {
-    if (account.sid && !account.packageSha) {
+    if (guard) {
       const read = async path => {
         const response = await page.goto(root + path);
         assert.equal(response.url(), root + path);
@@ -67,7 +82,7 @@ try {
         assert.match(response.headers()['content-type'], /^application\/json\b/);
         return response.json();
       };
-      checkTarget(revision, await read('/release.json'), await read('/api/health'), hosted ? 'staging' : 'test');
+      guard.ready(await read('/release.json'), await read('/api/health'));
       stdout.write('PASS frontend and API identify the same ready revision '+revision+'\n');
     }
     const response = await page.goto(root);
@@ -81,12 +96,18 @@ try {
     assert.ok(response.headers()['content-security-policy']?.includes("connect-src 'self'"));
     await email();
     await page.getByPlaceholder('Password', {exact:true}).fill(password);
+    const token = guard && page.waitForResponse(r =>
+      r.url().startsWith(auth+'/auth/v1/token?') && r.request().method() === 'POST');
     await submit('Sign In');
     await page.waitForURL('**/#/dashboard');
     await page.getByTitle('Sign out').waitFor();
     await waitForSession(true);
+    const loginUser = guard && (await (await token).json()).user;
+    const identity = guard && page.waitForResponse(r =>
+      r.url() === root+'/api/admin/users/me' && r.request().method() === 'GET');
     await page.reload();
     await page.getByTitle('Sign out').waitFor();
+    if (guard) guard.identify({user:loginUser}, await (await identity).json());
     if (account.libraryOnly) {
       await page.goto(root + '/#/documents');
       await page.getByRole('heading', {name:'Synthetic qualifications'}).waitFor();
@@ -130,7 +151,7 @@ try {
         stdout.write('PASS browser exported the byte-identical approved package after container restart\n');
         return;
       }
-      checkDraft(await (await draft).json(), account.sid);
+      guard.authorize(await (await draft).json());
       await page.getByText('No documents uploaded yet.').waitFor();
       const body = Buffer.from('Synthetic proposal exhibit');
       const path = root + '/api/submissions/' + account.sid + '/files';
@@ -140,24 +161,38 @@ try {
       });
       const result = await upload;
       assert.equal(result.status(), 201);
-      assert.equal((await result.json()).scan_status, 'clean');
+      const receipt = await result.json();
+      assert.equal(receipt.scan_status, 'clean');
+      assert.ok(receipt.id);
+      assert.equal(receipt.uploaded_by, loginUser.id);
+      assert.equal(receipt.submission_id, account.sid);
       await page.getByText('sample.txt', {exact:true}).waitFor();
       const metadata = page.waitForResponse(r => r.url() === root + '/api/submissions/' + account.sid);
       await page.reload();
       const reloaded = await (await metadata).json();
+      assert.equal(reloaded.owner_id, loginUser.id);
+      assert.equal(reloaded.files.length, 1);
+      assert.equal(reloaded.files[0].id, receipt.id);
       assert.equal(reloaded.files[0].content_sha256, createHash('sha256').update(body).digest('hex'));
       const download = page.waitForEvent('download');
       await submit('Download sample.txt');
       const file = await download;
       assert.equal(file.suggestedFilename(), 'sample.txt');
       assert.deepEqual(readFileSync(await file.path()), body);
-      if (hosted) {
-        await page.getByTitle('Sign out').click();
-        await waitForSession(false);
-        assert.deepEqual(errors, []);
-        stdout.write('PASS approved staging sign-in, scanned upload, reload, download and logout\n');
-        return;
-      }
+      guard.downloaded();
+      const logout = page.waitForResponse(r => r.url().split('?')[0] === auth+'/auth/v1/logout' &&
+        r.request().method() === 'POST');
+      await page.getByTitle('Sign out').click();
+      assert.ok((await logout).ok());
+      await waitForSession(false);
+      await page.reload();
+      await page.getByRole('heading', {name:'Welcome back'}).waitFor();
+      assert.deepEqual(errors, []);
+      stdout.write('PASS same-origin browser upload, scanned JSON, reload and byte-identical download without CSP or CORS errors\n');
+      stdout.write('PASS officer profile and owner matched, one upload, logout acknowledged and session absent after reload\n');
+      return;
+    }
+    if (account.libraryUpload) {
       await page.goto(root + '/#/documents');
       await submit('Upload Document');
       await page.getByPlaceholder(/Company Capability Statement/).fill('Synthetic qualifications');
@@ -168,7 +203,6 @@ try {
       await page.getByRole('button', {name:'Archive Synthetic qualifications'}).waitFor();
       stdout.write('PASS browser library upload with file selected after name\n');
       assert.deepEqual(errors, []);
-      stdout.write('PASS same-origin browser upload, scanned JSON, reload and byte-identical download without CSP or CORS errors\n');
       return;
     }
     await page.goto(root + '/#/admin');
@@ -180,7 +214,7 @@ try {
     await page.getByRole('heading', {name:'Welcome back'}).waitFor();
   };
   await login(account.password);
-  if (!account.sid && !account.model && !account.libraryOnly) {
+  if (!account.sid && !account.model && !account.libraryOnly && !account.libraryUpload) {
     stdout.write('PASS browser sign-in, reload, restricted route, logout and session removal\n');
     await page.getByText('Forgot password?').click();
     await email();

@@ -270,6 +270,13 @@ def exercise(users):
         wait_route(True)
         verify_origins(path+"/files")
         browser_check(users["officer"], sid)
+        # The browser verified a global sign-out. Get an independent session for
+        # the remainder of the local fixture rather than relying on a revoked one.
+        account = users["officer"]
+        credentials = {k: account[k] for k in ("email", "password")}
+        officer = account["token"] = call("POST", "/auth/v1/token?grant_type=password",
+                                          json=credentials).json()["access_token"]
+        browser_check(account, library_upload=True)
         browser_check(users["viewer"], library_only=True)
         library_check(sid, officer, viewer)
         assert feed.scans >= 4
@@ -330,9 +337,9 @@ def exercise(users):
     return path, package, handoff, obj, sample
 
 
-def browser_check(account, sid=None, model=None, library_only=False, package_sha=None):
+def browser_check(account, sid=None, model=None, library_only=False, package_sha=None, library_upload=False):
     subprocess.run(["node","scripts/ci_browser.mjs"],input=json.dumps({
-        "libraryOnly":library_only, "packageSha":package_sha,
+        "libraryOnly":library_only, "packageSha":package_sha, "libraryUpload":library_upload,
         "email":account["email"],"password":account["password"],"sid":sid,"model":model}),text=True,check=True)
 
 

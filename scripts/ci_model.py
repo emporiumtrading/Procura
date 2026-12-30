@@ -18,6 +18,7 @@ async def rehearse(oid, sid, officer):
     from backend.ai.qualification import qualify_opportunity
     from backend.database import get_supabase_user_client
     from backend.model_registry import DEFAULTS
+    from backend.routers.settings import test_api_key as test_provider
     from backend.routers.submissions import generate_full_proposal, GenerateProposalRequest
 
     db = get_supabase_user_client(officer["token"])
@@ -65,11 +66,16 @@ async def rehearse(oid, sid, officer):
          patch("backend.ai.llm_client.get_api_key", return_value="fixture-key") as key, \
          patch.object(settings, "PROCURA_APPROVED_MODEL", ""):
         assert (await check_structured_connection())["success"] is False
+        with patch("backend.routers.settings.get_api_key") as early_read:
+            assert (await test_provider("GOOGLE_API_KEY", {}))["success"] is False
+            early_read.assert_not_called()
         key.assert_not_called()
         settings.PROCURA_APPROVED_MODEL = "google/" + model
         print("PASS unapproved model blocked before credential access, synthetic approval scoped to fixture")
         answers.append(('"ready":true', '{"ready":true}', "STOP"))
-        ready = await check_structured_connection()
+        ready = await test_provider("GOOGLE_API_KEY", {})
+        key.assert_called_once_with("GOOGLE_API_KEY")
+        print("PASS Settings connection honors policy before key lookup and reads the approved credential once")
         assert ready["success"] and ready["model"] == model and not answers
         scores = {"fit_score": 81, "effort_score": 32, "urgency_score": 10}
         answers.append((notice["title"], json.dumps(scores), "STOP"))
