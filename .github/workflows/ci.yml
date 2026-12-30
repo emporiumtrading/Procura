@@ -23,10 +23,11 @@ jobs:
           node-version: "22"
       - name: Prepare dependency and formatting patch for review
         run: |
-          npm install --ignore-scripts --no-audit --save-dev tailwindcss@3.4.19
-          npm audit fix --ignore-scripts --package-lock-only --audit-level=high || echo "Check remaining advisories in dependency-review"
+          rm package-lock.json
+          npm install --ignore-scripts --no-audit
+          npm audit --audit-level=high || echo "Review advisories"
+          cp package-lock.json dependencies.patch
           npx --no-install prettier --write "**/*.{ts,tsx,js,jsx,json,css,md}"
-          git diff --no-ext-diff -- package.json package-lock.json > dependencies.patch
           git diff --no-ext-diff -- . ':!package.json' ':!package-lock.json' > formatting.patch
           wc -c *.patch
           echo "Review dependency lock changes"

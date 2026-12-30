@@ -20,7 +20,7 @@ async function main() {
     console.log(file);
     await exec(read(file));
   }
-  const [owner,admin,viewer,opp,sid,legacy] = Array.from({length:6},(_,i)=>'11111111-1111-4111-8111-11111111111'+i);
+  const [owner,admin,viewer,opp,,legacy] = Array.from({length:6},(_,i)=>'11111111-1111-4111-8111-11111111111'+i);
   await exec(`
     insert into auth.users(id,email) values ('${owner}','a@example.invalid'),('${admin}','b@example.invalid'),('${viewer}','c@example.invalid');
     update profiles set role='admin' where id='${admin}';

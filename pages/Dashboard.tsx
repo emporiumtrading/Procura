@@ -336,8 +336,8 @@ const Dashboard: React.FC = () => {
           raw === null || raw === undefined || raw === ''
             ? null
             : typeof raw === 'number'
-            ? raw
-            : Number(raw);
+              ? raw
+              : Number(raw);
         if (!Number.isFinite(v as any)) return false;
         if (minValue !== null && (v as number) < minValue) return false;
         if (maxValue !== null && (v as number) > maxValue) return false;
@@ -580,7 +580,7 @@ const Dashboard: React.FC = () => {
     setNotice(null);
 
     const links = extractLinks(opp);
-    const portal = links.samUrl ? 'SAM.gov' : opp.source ?? 'unknown';
+    const portal = links.samUrl ? 'SAM.gov' : (opp.source ?? 'unknown');
     const notesParts = [
       `source=${opp.source}`,
       `external_ref=${opp.external_ref}`,
@@ -620,7 +620,7 @@ const Dashboard: React.FC = () => {
     setNotice({ kind: 'info', message: 'Creating workspace and generating proposal…' });
 
     const links = extractLinks(opp);
-    const portal = links.samUrl ? 'SAM.gov' : opp.source ?? 'unknown';
+    const portal = links.samUrl ? 'SAM.gov' : (opp.source ?? 'unknown');
     const notesParts = [
       `source=${opp.source}`,
       `external_ref=${opp.external_ref}`,
@@ -814,8 +814,8 @@ const Dashboard: React.FC = () => {
                         {syncRemainingSeconds > 0
                           ? `Sync (${syncRemainingSeconds}s)`
                           : isSyncing
-                          ? 'Syncing...'
-                          : 'Sync Opportunities'}
+                            ? 'Syncing...'
+                            : 'Sync Opportunities'}
                       </button>
                     ) : (
                       <span
@@ -854,8 +854,8 @@ const Dashboard: React.FC = () => {
                             opt === 'auto'
                               ? 'Auto: switch based on width'
                               : opt === 'split'
-                              ? 'Force split (list + detail)'
-                              : 'Force stacked (list only)'
+                                ? 'Force split (list + detail)'
+                                : 'Force stacked (list only)'
                           }
                         >
                           {opt === 'auto' ? 'Auto' : opt === 'split' ? 'Split' : 'Stacked'}
@@ -892,8 +892,8 @@ const Dashboard: React.FC = () => {
                       notice.kind === 'error'
                         ? 'bg-red-50 border-red-200 text-red-700'
                         : notice.kind === 'success'
-                        ? 'bg-green-50 border-green-200 text-green-700'
-                        : 'bg-gray-50 border-gray-200 text-gray-700'
+                          ? 'bg-green-50 border-green-200 text-green-700'
+                          : 'bg-gray-50 border-gray-200 text-gray-700'
                     }`}
                   >
                     <div className="flex items-start gap-2">
@@ -1163,8 +1163,8 @@ const Dashboard: React.FC = () => {
                         {syncRemainingSeconds > 0
                           ? `Wait ${syncRemainingSeconds}s`
                           : isSyncing
-                          ? 'Syncing...'
-                          : 'Sync Opportunities'}
+                            ? 'Syncing...'
+                            : 'Sync Opportunities'}
                       </button>
                     )}
                     {opportunities.length === 0 && !canSync && (
@@ -1812,8 +1812,8 @@ const Dashboard: React.FC = () => {
                         {syncRemainingSeconds > 0
                           ? `Sync (${syncRemainingSeconds}s)`
                           : isSyncing
-                          ? 'Syncing...'
-                          : 'Sync Opportunities'}
+                            ? 'Syncing...'
+                            : 'Sync Opportunities'}
                       </button>
                     ) : (
                       <span
@@ -1852,8 +1852,8 @@ const Dashboard: React.FC = () => {
                             opt === 'auto'
                               ? 'Auto: switch based on width'
                               : opt === 'split'
-                              ? 'Force split (list + detail)'
-                              : 'Force stacked (list only)'
+                                ? 'Force split (list + detail)'
+                                : 'Force stacked (list only)'
                           }
                         >
                           {opt === 'auto' ? 'Auto' : opt === 'split' ? 'Split' : 'Stacked'}
@@ -1870,8 +1870,8 @@ const Dashboard: React.FC = () => {
                       notice.kind === 'error'
                         ? 'bg-red-50 border-red-200 text-red-700'
                         : notice.kind === 'success'
-                        ? 'bg-green-50 border-green-200 text-green-700'
-                        : 'bg-gray-50 border-gray-200 text-gray-700'
+                          ? 'bg-green-50 border-green-200 text-green-700'
+                          : 'bg-gray-50 border-gray-200 text-gray-700'
                     }`}
                   >
                     <div className="flex items-start gap-2">
@@ -2141,8 +2141,8 @@ const Dashboard: React.FC = () => {
                         {syncRemainingSeconds > 0
                           ? `Wait ${syncRemainingSeconds}s`
                           : isSyncing
-                          ? 'Syncing...'
-                          : 'Sync Opportunities'}
+                            ? 'Syncing...'
+                            : 'Sync Opportunities'}
                       </button>
                     )}
                     {opportunities.length === 0 && !canSync && (

@@ -585,8 +585,8 @@ const SubmissionWorkspace: React.FC = () => {
                 {handoff.state === 'confirmed'
                   ? 'Receipt verified'
                   : handoff.state === 'needs_review'
-                  ? 'Awaiting independent administrator review'
-                  : 'Prepared for manual filing'}
+                    ? 'Awaiting independent administrator review'
+                    : 'Prepared for manual filing'}
               </strong>
               <p className="break-all">Package SHA-256 {handoff.package_sha256}</p>
               {handoff.state === 'prepared' && (
@@ -670,10 +670,10 @@ const SubmissionWorkspace: React.FC = () => {
                     step.status === 'approved'
                       ? 'bg-green-50 border-green-200'
                       : step.status === 'rejected'
-                      ? 'bg-red-50 border-red-200'
-                      : step.status === 'pending'
-                      ? 'bg-amber-50 border-amber-200'
-                      : 'bg-gray-50 border-gray-200'
+                        ? 'bg-red-50 border-red-200'
+                        : step.status === 'pending'
+                          ? 'bg-amber-50 border-amber-200'
+                          : 'bg-gray-50 border-gray-200'
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -682,10 +682,10 @@ const SubmissionWorkspace: React.FC = () => {
                         step.status === 'approved'
                           ? 'text-green-600'
                           : step.status === 'rejected'
-                          ? 'text-red-600'
-                          : step.status === 'pending'
-                          ? 'text-amber-600'
-                          : 'text-gray-400'
+                            ? 'text-red-600'
+                            : step.status === 'pending'
+                              ? 'text-amber-600'
+                              : 'text-gray-400'
                       }`}
                     >
                       {step.status === 'approved' ? (
@@ -702,10 +702,10 @@ const SubmissionWorkspace: React.FC = () => {
                           step.status === 'approved'
                             ? 'text-green-800'
                             : step.status === 'rejected'
-                            ? 'text-red-800'
-                            : step.status === 'pending'
-                            ? 'text-amber-800'
-                            : 'text-gray-500'
+                              ? 'text-red-800'
+                              : step.status === 'pending'
+                                ? 'text-amber-800'
+                                : 'text-gray-500'
                         }`}
                       >
                         {step.label}
@@ -715,19 +715,19 @@ const SubmissionWorkspace: React.FC = () => {
                           step.status === 'approved'
                             ? 'text-green-600'
                             : step.status === 'rejected'
-                            ? 'text-red-600'
-                            : step.status === 'pending'
-                            ? 'text-amber-600'
-                            : 'text-gray-400'
+                              ? 'text-red-600'
+                              : step.status === 'pending'
+                                ? 'text-amber-600'
+                                : 'text-gray-400'
                         }`}
                       >
                         {step.status === 'approved'
                           ? 'Approved'
                           : step.status === 'rejected'
-                          ? 'Rejected'
-                          : step.status === 'pending'
-                          ? 'Pending'
-                          : 'Waiting'}
+                            ? 'Rejected'
+                            : step.status === 'pending'
+                              ? 'Pending'
+                              : 'Waiting'}
                       </p>
                     </div>
                   </div>
@@ -812,8 +812,8 @@ const SubmissionWorkspace: React.FC = () => {
                       task.completed
                         ? 'bg-green-50 border-green-100'
                         : task.locked
-                        ? 'bg-gray-50 border-gray-200'
-                        : 'bg-white border-gray-100 hover:border-gray-200'
+                          ? 'bg-gray-50 border-gray-200'
+                          : 'bg-white border-gray-100 hover:border-gray-200'
                     }`}
                   >
                     <button
@@ -879,8 +879,8 @@ const SubmissionWorkspace: React.FC = () => {
                         doc.scan_status === 'clean'
                           ? 'bg-green-100 text-green-700'
                           : doc.scan_status === 'pending'
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-gray-100 text-gray-600'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-gray-100 text-gray-600'
                       }`}
                     >
                       {doc.scan_status ?? 'pending'}
@@ -1130,8 +1130,8 @@ const SubmissionWorkspace: React.FC = () => {
                           complianceResult.fit_score >= 70
                             ? 'text-green-600'
                             : complianceResult.fit_score >= 40
-                            ? 'text-amber-600'
-                            : 'text-red-600'
+                              ? 'text-amber-600'
+                              : 'text-red-600'
                         }`}
                       >
                         {complianceResult.fit_score}/100
@@ -1143,8 +1143,8 @@ const SubmissionWorkspace: React.FC = () => {
                           complianceResult.fit_score >= 70
                             ? 'bg-green-500'
                             : complianceResult.fit_score >= 40
-                            ? 'bg-amber-500'
-                            : 'bg-red-500'
+                              ? 'bg-amber-500'
+                              : 'bg-red-500'
                         }`}
                         style={{ width: `${complianceResult.fit_score}%` }}
                       />

@@ -1,0 +1,97 @@
+"""Integration boundaries with synthetic providers. No credentials or real portal."""
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+import pytest
+
+from backend.tasks import discovery
+from backend.tasks.follow_ups import _check_opportunity_status
+from backend.ai.proposal_generator import generate_full_proposal
+from backend.automation.submission_engine import build_package, sha
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["empty", "outage", "partial", "write_failure"])
+async def test_discovery_keeps_last_good_on_errors(mode):
+    tables = {name: MagicMock() for name in ("connectors", "discovery_runs", "opportunities")}
+    db = NS(table=tables.__getitem__)
+    run = tables["discovery_runs"]
+    run.insert.return_value.execute.return_value.data = [{"id": "r"}]
+    feed = tables["connectors"]
+    feed.select.return_value.eq.return_value.execute.return_value.data = [{"id": "c"}]
+    if mode == "write_failure":
+        tables["opportunities"].select.return_value.eq.return_value.execute.side_effect = RuntimeError()
+    provider = MagicMock()
+    provider.return_value.__aenter__.return_value.run_discovery = AsyncMock(return_value={
+        "success": mode != "outage", "errors": ["partial"] if mode == "partial" else [],
+        "opportunities": [{"external_ref": "fixture"}] if mode == "write_failure" else [],
+    })
+    with patch.dict(discovery.CONNECTORS, {"fixture": (provider, None)}), \
+         patch.object(discovery, "get_supabase_client", return_value=db), \
+         patch("backend.routers.company_profile.get_company_profile", return_value={}):
+        if mode == "outage":
+            with pytest.raises(RuntimeError, match="Source did not complete"):
+                await discovery._run_discovery("fixture", 1, "test")
+        else:
+            result = await discovery._run_discovery("fixture", 1, "test")
+            assert result["success"] == (mode == "empty")
+    assert feed.update.called == (mode == "empty")
+    row = run.update.call_args.args[0]
+    assert row["status"] == ("success" if mode == "empty" else "failed")
+    assert row["errors"] == (0 if mode == "empty" else 1)
+
+
+@pytest.mark.asyncio
+async def test_follow_up_unsupported_and_timeout():
+    db = MagicMock()
+    record = db.table.return_value.select.return_value.eq.return_value.single.return_value.execute.return_value
+    record.data = {"source": "fixture"}
+    assert (await _check_opportunity_status("test", db))["status"] == "unsupported"
+    record.data = {"source": "sam.gov", "raw_data": {"noticeId": "test", "postedDate": "2026-01-01"}}
+    with patch("backend.api_keys.get_api_key", return_value="synthetic"), \
+         patch("httpx.AsyncClient.get", new=AsyncMock(side_effect=TimeoutError)):
+        assert (await _check_opportunity_status("test", db))["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_mock_proposal_sections():
+    with patch("backend.ai.proposal_generator.LLMClient") as client:
+        client.return_value.complete = AsyncMock(return_value="Synthetic section")
+        sections = await generate_full_proposal({"title": "Test", "external_ref": "T"}, {})
+        assert len(sections) == 5
+        assert all(v["status"] == "generated" for v in sections.values()), sections
+        client.return_value.complete.side_effect = RuntimeError("offline")
+        failed = await generate_full_proposal({}, {}, sections=["cover_letter"])
+        assert failed["cover_letter"]["status"] == "error"
+
+
+def test_recoverable_readiness(test_app, mock_supabase):
+    with patch("backend.database.get_supabase_client", side_effect=RuntimeError("unavailable")):
+        assert test_app.get("/health").status_code == 503
+        assert test_app.get("/live").status_code == 200
+    with patch("backend.database.get_supabase_client", return_value=mock_supabase):
+        assert test_app.get("/health").status_code == 200
+
+
+def test_dry_run_read_only(test_app, mock_supabase):
+    row = {"id": "s", "title": "draft", "portal": "fixture", "status": "draft", "package_version": 1,
+           "approval_status": "complete", "due_date": "2027-01-01", "opportunity": {"external_ref": "t"},
+           "files": [], "proposal_sections": {"test": {"content": "demo", "status": "generated"}}}
+    mock_supabase.query_builder.set_response(data=row)
+    with patch("backend.routers.submissions.get_supabase_client") as service:
+        result = test_app.post("/api/submissions/s/finalize?dry_run=true")
+        assert result.json()["status"] == "simulated", result.text
+        service.assert_not_called()
+
+
+def test_library_attachment():
+    doc = {"id": "library", "file_name": "sample.txt", "file_size": 5, "content_sha256": sha(b"hello"),
+           "storage_path": "document-library/user/" + "a"*32, "uploaded_by": "user", "scan_status": "clean"}
+    row = {"id": "s", "title": "draft", "portal": "fixture", "status": "draft", "package_version": 1,
+           "approval_status": "complete", "due_date": "2027-01-01", "opportunity": {"external_ref": "t"},
+           "files": [], "links": [{"document": doc}]}
+    download = MagicMock(return_value=b"hello")
+    build_package(row, download)
+    download.assert_called_once_with(doc["storage_path"])
+    doc["scan_status"] = "pending"
+    with pytest.raises(ValueError):
+        build_package(row, download)
