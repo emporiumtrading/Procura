@@ -39,10 +39,12 @@ def compare(expected, actual):
 
 
 def resolve(directory, requirements, pins):
+    directory = directory / Path(requirements).stem
+    directory.mkdir()
     constraints = directory / "pins.txt"
     constraints.write_text("".join(f"{k}=={v}\n" for k, (v, _) in pins.items()))
-    # Reuse downloaded runtime wheels on the second pass. Pins constrain versions
-    # but never force the resolver to install an otherwise unused dependency.
+    # Separate directories prevent the runtime pass from hiding a missing test
+    # dependency. Constraints pin versions without forcing unused packages in.
     subprocess.run([sys.executable, "-m", "pip", "download", "--disable-pip-version-check",
                     "--quiet", "--only-binary=:all:", "-d", str(directory), "-c", str(constraints),
                     "-r", str(BACKEND / requirements)], check=True)
