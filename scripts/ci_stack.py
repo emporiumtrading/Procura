@@ -253,6 +253,12 @@ def exercise(users):
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         sid, retry = pool.map(draft, range(2))
     assert sid == retry
+    drafts = Path("supabase/draft_inventory.sql").read_text()
+    for days, due in [(0, "f"), (6, "f"), (8, "t")]:
+        query = drafts.replace("review_at <= now()", f"review_at <= now() + interval '{days} days'")
+        draft_id, _, flag, action = sql("begin read only;\n" + query + "\ncommit;").split("|")
+        assert (draft_id, flag, action) == (sid, due, "review-only")
+    print("PASS seven-day review covers a synthetic draft without attachments", flush=True)
     path = "/api/submissions/"+sid
     def current():
         return call("GET",path,officer).json()
@@ -420,12 +426,13 @@ def check_restore(obj, sample, event):
     assert sql("select status from ci_restore.submissions")=="submitted"
     elapsed = round((time.monotonic()-started)*1000)
     inventory = Path("supabase/storage_inventory.sql").read_text()
-    report = sql(inventory)
+    assert sql(Path("supabase/draft_inventory.sql").read_text()) == ""
+    report = sql("begin read only;\n" + inventory + "\ncommit;")
     rows = [line.split("|") for line in report.splitlines()]
     assert [(row[0],row[3]) for row in rows] == [("linked","f")] * 3 + [("unreferenced","f")]
     assert rows[-1][1] == recovered.removeprefix("/storage/v1/object/")
     expected = {"archived":"preserve-filing", "attachment":"preserve-filing",
-                "superseded":"review-only", "unreferenced":"review-only"}
+                "superseded":"review-only", "unreferenced":"reconcile-first"}
     assert {r[4]:r[5] for r in rows} == expected
     # Advance only the comparison timestamp in the read-only inventory.
     for days, due in [(2, {"unreferenced"}), (8, set(expected))]:
@@ -433,6 +440,8 @@ def check_restore(obj, sample, event):
         projected = [line.split("|") for line in later.splitlines()]
         assert {r[4] for r in projected if r[3] == "t"} == due
         assert {r[4]:r[5] for r in projected} == expected
+    assert hashlib.sha256(call("GET", recovered, service).content).hexdigest() == digest
+    print("PASS unlinked restore copy retained for reconciliation after projected reviews")
     print("PASS 24-hour and seven-day reviews preserve filed and archived evidence without deletion")
     print("PASS synthetic table and object restore, verified signature and bytes, elapsed ms",
           elapsed,flush=True)

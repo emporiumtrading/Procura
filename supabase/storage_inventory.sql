@@ -1,4 +1,6 @@
 -- Run read-only with an authorized inventory role that can see the two buckets and all metadata.
+-- The 24-hour creation check flags unlinked objects for reconciliation. It cannot
+-- establish orphan status or start the retention period after reconciliation.
 -- The dates trigger human review only. Never delete a disputed record or an original signed input.
 with records as (
   select f.storage_path, f.scan_status, f.content_sha256, f.created_at,
@@ -37,5 +39,7 @@ with records as (
 )
 select state, storage_path, review_at, coalesce(review_at <= now(),true) as review_due,
     coalesce(version_state, 'unreferenced') as version_state,
-    case when filing_hold then 'preserve-filing' else 'review-only' end as disposition
+    case when filing_hold then 'preserve-filing'
+         when state <> 'linked' or review_at is null then 'reconcile-first'
+         else 'review-only' end as disposition
 from inventory order by state, storage_path;
