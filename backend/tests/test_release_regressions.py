@@ -117,11 +117,12 @@ async def test_qualified_notice_and_malformed_provider():
             await qualify_opportunity(notice)
 
 
-def test_failed_scheduled_task_does_not_refresh():
+@pytest.mark.parametrize("result", [{"success": False, "status": "partial"}, {}, {"success": "yes"}, None])
+def test_failed_scheduled_task_does_not_refresh(result):
     from backend.tasks.celery_app import record_job
     with patch("redis.from_url") as broker:
         record_job(sender=NS(name="backend.tasks.discovery.run_discovery_task"), args=["sam"],
-                   state="SUCCESS", retval={"success": False, "status": "partial"})
+                   state="SUCCESS", retval=result)
         broker.assert_not_called()
 
 
@@ -215,3 +216,52 @@ async def test_manual_qualification_records_partial_failure(mode):
     state = table.update.call_args.args[0]
     assert state["status"] == ("success" if mode == "ok" else "failed")
     assert state["errors"] == int(mode != "ok")
+
+
+def test_job_monitor_alert_transitions():
+    from backend.job_monitor import Monitor, probe
+    monitor = Monitor()
+    with patch("backend.job_monitor.HTTPConnection") as conn:
+        response = conn.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"mode":"manual"}'
+        offline = probe()
+        assert offline == ("monitor-unavailable",)
+        assert monitor.update(offline, 0)["event"] == "stale"
+        assert monitor.update(offline, 899) is None
+        assert monitor.update(offline, 900)["event"] == "stale"
+        assert monitor.update((), 901)["event"] == "recovered"
+        assert monitor.update((), 902) is None
+
+
+@pytest.mark.parametrize("mode", ["foreign", "absent", "pending", "changed", "offline", "ok"])
+def test_private_attachment_access(mode):
+    import uuid
+    from backend.routers.submissions import download_submission_file, HTTPException
+    sid, fid = uuid.uuid4(), uuid.uuid4()
+    db = MagicMock()
+    owner = {"owner_id": "other" if mode == "foreign" else "owner"}
+    record = {"storage_path": "submission-files/" + str(sid) + "/" + "a"*32,
+              "content_sha256": sha(b"hello"), "file_size": 5,
+              "scan_status": "pending" if mode == "pending" else "clean"}
+    table = db.table.return_value.select.return_value.eq.return_value
+    table.execute.return_value.data = [owner]
+    table.eq.return_value.execute.return_value.data = [] if mode == "absent" else [record]
+    with patch("backend.routers.submissions.get_supabase_client") as service:
+        download = service.return_value.storage.from_.return_value.download
+        download.return_value = b"other" if mode == "changed" else b"hello"
+        if mode == "offline":
+            download.side_effect = TimeoutError()
+        user = {"id": "owner", "role": "contract_officer"}
+        if mode == "ok":
+            response = download_submission_file(sid, fid, db, user)
+            assert response.body == b"hello"
+            assert response.headers["cache-control"] == "no-store"
+            download.assert_called_once_with(str(sid) + "/" + "a"*32)
+            return
+        with pytest.raises(HTTPException) as exc:
+            download_submission_file(sid, fid, db, user)
+        assert exc.value.status_code == {"foreign":404, "absent":404, "pending":409,
+                                         "changed":409, "offline":503}[mode]
+        if mode in ("foreign", "absent", "pending"):
+            service.assert_not_called()

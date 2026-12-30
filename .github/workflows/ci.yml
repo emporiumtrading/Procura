@@ -283,20 +283,31 @@ jobs:
       - name: Build backend image
         run: |
           echo "PROCURA_BUILD_SENTINEL=TEST_ONLY" > backend/.env
-          docker build -t procura-backend ./backend
+          docker compose config --quiet
+          docker build --metadata-file "$RUNNER_TEMP/backend.json" -t procura-backend ./backend
           docker save procura-backend > "$RUNNER_TEMP/backend.tar"
           python scripts/check_image.py "$RUNNER_TEMP/backend.tar"
           rm backend/.env
 
       - name: Build frontend image
         run: |
-          docker build \
+          docker build --metadata-file "$RUNNER_TEMP/frontend.json" \
             --build-arg VITE_SUPABASE_URL=https://placeholder.supabase.co \
             --build-arg VITE_SUPABASE_ANON_KEY=placeholder \
             -t procura-frontend .
       - name: Record tested image IDs
         run: |
-          docker image inspect --format '{{.Id}}' procura-backend procura-frontend | tee image-ids.txt
+          {
+            echo "checkout=$(git rev-parse HEAD)"
+            echo "tree=$(git rev-parse HEAD^{tree})"
+            echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+            for component in backend frontend; do
+              id="$(docker image inspect --format '{{.Id}}' "procura-$component")"
+              digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$component.json")"
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              echo "$component local_id=$id build_digest=$digest"
+            done
+          } | tee image-ids.txt
           docker run --rm --entrypoint python procura-backend -c "from backend.automation.submission_engine import build_package"
       - uses: actions/upload-artifact@v4
         with:

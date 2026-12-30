@@ -60,7 +60,7 @@ from celery.signals import task_postrun
 
 @task_postrun.connect
 def record_job(sender=None, args=None, state=None, retval=None, **kwargs):
-    if state != "SUCCESS" or not isinstance(retval, dict) or retval.get("success") is False:
+    if state != "SUCCESS" or not isinstance(retval, dict) or retval.get("success") is not True:
         return
     import time
     import redis

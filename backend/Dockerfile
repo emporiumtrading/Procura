@@ -13,7 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
-COPY __init__.py api_keys.py config.py database.py dependencies.py main.py model_registry.py models.py readiness.py /app/backend/
+COPY __init__.py api_keys.py config.py database.py dependencies.py main.py model_registry.py models.py readiness.py job_monitor.py /app/backend/
 COPY ai /app/backend/ai
 COPY automation /app/backend/automation
 COPY routers /app/backend/routers

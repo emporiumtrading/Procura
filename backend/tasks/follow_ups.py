@@ -40,7 +40,7 @@ async def _run_follow_up_checks():
 
         if not pending.data:
             logger.info("No follow-ups due for checking")
-            return {"checked": 0, "updated": 0}
+            return {"success": True, "checked": 0, "updated": 0}
 
         errors = 0
         checked = 0
@@ -184,7 +184,7 @@ async def _sync_all_submissions():
         )
 
         if not active.data:
-            return {"synced": 0}
+            return {"success": True, "synced": 0}
 
         errors = 0
         synced = 0
