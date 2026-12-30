@@ -2,6 +2,8 @@
 import asyncio
 import time
 
+from backend.scanner import scanner_state
+
 
 async def readiness(settings, get_db, redis_factory):
     checks = {}
@@ -31,8 +33,13 @@ async def readiness(settings, get_db, redis_factory):
         checks["redis"] = "unavailable" if settings.SCHEDULED_DISCOVERY else "optional"
         required &= not settings.SCHEDULED_DISCOVERY
     checks["discovery"] = "scheduled" if settings.SCHEDULED_DISCOVERY else "manual"
-    checks["uploads"] = "scanner configured" if settings.CLAMD_HOST else "disabled"
-    body = {"status": "healthy" if required and "unavailable" not in checks.values() else "degraded",
+    try:
+        checks["uploads"] = await asyncio.wait_for(asyncio.to_thread(scanner_state, settings), timeout=2.5)
+    except Exception:
+        checks["uploads"] = "unavailable"
+    # Upload availability must not prevent receipt reconciliation and read-only access.
+    healthy = required and "unavailable" not in checks.values() and checks["uploads"] in ("disabled", "current")
+    body = {"status": "healthy" if healthy else "degraded",
             "checks": checks, "environment": settings.ENVIRONMENT}
     return body, 200 if required else 503
 

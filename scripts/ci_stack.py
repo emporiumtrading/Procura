@@ -27,10 +27,11 @@ api = "http://127.0.0.1:8001"
 anon = stack["ANON_KEY"]
 service = stack["SERVICE_ROLE_KEY"]
 os.environ.update(SUPABASE_URL=local, SUPABASE_SERVICE_ROLE_KEY=service, SUPABASE_ANON_KEY=anon,
-                  ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", AUDIT_SIGNING_KEY=secrets.token_hex(32),
+                  ENVIRONMENT="test", REDIS_URL="", CLAMD_HOST="127.0.0.1", CLAMD_PORT="13310", AUDIT_SIGNING_KEY=secrets.token_hex(32),
                   PROCURA_ALLOWED_ORIGINS="https://localhost:8443", DEBUG="false")
 from backend.security.audit import verify_audit_log
 from scripts.ci_recovery import recover, snapshot
+from scripts.ci_scanner import version_fixture
 
 
 def call(method, route, token=None, expected=(200, 201, 204), **options):
@@ -185,7 +186,17 @@ def exercise(users):
     assert not current()["files"]
     assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
     print("PASS absent scanner blocks upload before metadata and object writes",flush=True)
-    with scanner():
+    assert call("GET","/health").json()["checks"]["uploads"] == "unavailable"
+    with scanner(), version_fixture() as feed:
+        health = call("GET","/health").json()
+        assert health["status"] == "degraded" and health["checks"]["uploads"] == "stale"
+        call("POST",path+"/files",officer,files={"file":("old.txt",b"stale","text/plain")},
+             expected=(503,))
+        assert feed.scans == 0 and not current()["files"]
+        assert sql("select count(*) from storage.objects where bucket_id='submission-files'") == "0"
+        feed.age = 1
+        assert call("GET","/health").json()["checks"]["uploads"] == "current"
+        print("PASS stale fixture definitions stop uploads before streaming, refreshed metadata restores service")
         call("POST",path+"/files",officer,files={"file":("reject.txt",b"Procura inert scanner control","text/plain")},
              expected=(422,))
         assert not current()["files"]
@@ -195,6 +206,7 @@ def exercise(users):
         browser_check(users["officer"], sid)
         browser_check(users["viewer"], library_only=True)
         library_check(sid, officer, viewer)
+        assert feed.scans >= 4
     record, = call("GET","/rest/v1/submission_files?submission_id=eq."+sid,service).json()
     route = path+"/files/"+record["id"]
     call("GET",route,viewer,expected=(403,))

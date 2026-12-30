@@ -43,6 +43,7 @@ services:
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - DEBUG=false
       - CLAMD_HOST=scanner
+      - CLAMD_MAX_AGE_HOURS=${CLAMD_MAX_AGE_HOURS:-48}
       - PROCURA_ALLOWED_ORIGINS=${PROCURA_ALLOWED_ORIGINS:-http://localhost:3000}
     depends_on:
       redis:
@@ -63,6 +64,8 @@ services:
 
   scanner:
     image: clamav/clamav:stable
+    environment:
+      - TZ=UTC
     restart: unless-stopped
     volumes:
       - definitions:/var/lib/clamav

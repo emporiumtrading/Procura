@@ -1,5 +1,6 @@
 """Network-free contract tests. Run from the repository root with Python 3.11."""
 import asyncio
+from datetime import datetime, timezone
 import io
 import json
 import runpy
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.automation.submission_engine import build_package, receipt_event, sha
 from backend.model_registry import DEFAULTS, resolve_model
 from backend.readiness import readiness, job_freshness
+from backend.scanner import definition_state, scanner_state
 
 notices = NS(**runpy.run_path("backend/tasks/notices.py"))
 
@@ -89,13 +91,44 @@ class Contracts(unittest.TestCase):
             redis.get.return_value=stamp
             self.assertEqual(job_freshness(redis, {"test":{"schedule":60}})["test"],state)
 
+    def test_definition_age(self):
+        now = datetime(2026,12,30,0,0,0,tzinfo=timezone.utc)
+        for raw, expected in [(b"ClamAV 1.5.0/123/Mon Dec 28 00:00:00 2026", "current"),
+                              (b"ClamAV 1.5.0/123/Sun Dec 27 23:59:59 2026", "stale"),
+                              (b"ClamAV 1.5.0/123/Wed Dec 30 00:00:01 2026", "unverified"),
+                              (b"ClamAV 1.5.0/0/Mon Dec 28 12:00:00 2026", "unverified"),
+                              (b"ClamAV 1.5.0", "unverified"), (b"COMMAND UNAVAILABLE","unverified"),
+                              (b"ClamAV 1.5.0/1/bad", "unverified"), (b"\xff","unverified")]:
+            self.assertEqual(definition_state(raw, now, 48), expected)
+
+    def test_scanner_probe(self):
+        config = NS(CLAMD_HOST="fake", CLAMD_PORT=3310, CLAMD_MAX_AGE_HOURS=48)
+        with patch("socket.create_connection") as connection:
+            client = connection.return_value.__enter__.return_value
+            stream = client.makefile.return_value.__enter__.return_value
+            for reply, state in [(b"ClamAV 1.5.0\0","unverified"), (b"partial", "unavailable"),
+                                 (b"x"*1025+b"\0","unavailable")]:
+                stream.read.side_effect = io.BytesIO(reply).read
+                self.assertEqual(scanner_state(config), state)
+                client.sendall.assert_called_with(b"zVERSION\0")
+            connection.side_effect = TimeoutError()
+            self.assertEqual(scanner_state(config), "unavailable")
+        config.CLAMD_HOST = None
+        self.assertEqual(scanner_state(config), "disabled")
+
     def test_scanner_fails_closed(self):
         class Rejected(Exception):
             pass
         with patch.dict(sys.modules, {"backend.config":NS(settings=NS(CLAMD_HOST="fake",CLAMD_PORT=0)),
                  "backend.database":NS(get_supabase_client=lambda:None), "fastapi":NS(HTTPException=Rejected)}):
-            uploads=NS(**runpy.run_path("backend/security/uploads.py"))
-            with patch("socket.create_connection") as connection:
+            with patch("socket.create_connection") as connection, patch("backend.scanner.scanner_state") as probe:
+                uploads=NS(**runpy.run_path("backend/security/uploads.py"))
+                for state in ["stale", "disabled", "unverified", "unavailable"]:
+                    probe.return_value = state
+                    with self.assertRaises(Rejected):
+                        uploads.scan(b"sample")
+                    connection.assert_not_called()
+                probe.return_value = "current"
                 stream=connection.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
                 for verdict in [b"stream: sample FOUND\0", b"ERROR\0", b"", b"stream: OK", b"x"*1025]:
                     stream.read.side_effect=io.BytesIO(verdict).read

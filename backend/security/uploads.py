@@ -6,12 +6,13 @@ from hashlib import sha256
 from fastapi import HTTPException
 
 from backend.config import settings
+from backend.scanner import read_record, scanner_state
 from backend.database import get_supabase_client
 
 
 def scan(payload):
-    if not settings.CLAMD_HOST:
-        raise HTTPException(503, "File scanning unavailable. Upload suspended.")
+    if scanner_state(settings) != "current":
+        raise HTTPException(503, "Current scanner definitions unavailable. Upload suspended.")
     try:
         with socket.create_connection((settings.CLAMD_HOST, settings.CLAMD_PORT), timeout=10) as sock:
             sock.sendall(b"zINSTREAM\0")
@@ -19,15 +20,7 @@ def scan(payload):
                 part = payload[i:i+65536]
                 sock.sendall(struct.pack("!I", len(part)) + part)
             sock.sendall(struct.pack("!I", 0))
-            with sock.makefile("rb") as stream:
-                response = bytearray()
-                while len(response) < 1024:
-                    part = stream.read(1)
-                    if not part or part == b"\0":
-                        break
-                    response.extend(part)
-                if part != b"\0":
-                    raise HTTPException(503, "File scan incomplete")
+            response = read_record(sock, 10)
     except OSError:
         raise HTTPException(503, "File scanner unavailable") from None
     if response.endswith(b" FOUND"):

@@ -6,7 +6,7 @@ import os
 from .model_registry import DEFAULTS
 from functools import lru_cache
 from typing import Optional
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     # ===========================================
     CLAMD_HOST: Optional[str] = None
     CLAMD_PORT: int = 3310
+    CLAMD_MAX_AGE_HOURS: int = Field(default=48, ge=1, le=168)
     SCHEDULED_DISCOVERY: bool = False
     REDIS_URL: str = ""
     CELERY_BROKER_URL: Optional[str] = None  # Falls back to REDIS_URL
