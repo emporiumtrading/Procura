@@ -198,7 +198,7 @@ const Correspondence = () => {
     loadNotifications();
   };
 
-  const formatDate = (d: string) =>
+  const formatDate = (d: string | null) =>
     d
       ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
       : '—';

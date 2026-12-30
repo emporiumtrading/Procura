@@ -104,7 +104,9 @@ const AuditVault = () => {
     try {
       const response = await api.verifyAuditLog(log.id);
       const valid = !response.error && response.data?.success === true;
-      const message = response.error || response.data?.message ||
+      const message =
+        response.error ||
+        response.data?.message ||
         (valid ? 'Integrity verified' : 'Verification failed');
       setVerifyResults((prev) => ({ ...prev, [log.id]: { valid, message } }));
     } catch {

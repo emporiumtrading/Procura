@@ -69,18 +69,19 @@ class ProcuraAPI {
         });
 
         const contentType = response.headers.get('content-type') || '';
-        const data: unknown = contentType.includes('application/json') ? await response.json() : null;
+        const data: unknown = contentType.includes('application/json')
+          ? await response.json()
+          : null;
 
         if (!response.ok) {
-          const problem = data && typeof data === 'object' ? data as Record<string, unknown> : {};
-          const reason = [problem.detail, problem.message].find((value): value is string =>
-            typeof value === 'string' && value.length > 0);
+          const problem = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+          const reason = [problem.detail, problem.message].find(
+            (value): value is string => typeof value === 'string' && value.length > 0
+          );
           // Don't retry 4xx errors (client errors)
           if (response.status >= 400 && response.status < 500) {
             return {
-              error:
-                reason ||
-                `Request failed with status ${response.status}`,
+              error: reason || `Request failed with status ${response.status}`,
               status: response.status,
               data: data as T,
             };
@@ -93,9 +94,7 @@ class ProcuraAPI {
           }
 
           return {
-            error:
-              reason ||
-              `Server error (${response.status})`,
+            error: reason || `Server error (${response.status})`,
             status: response.status,
             data: data as T,
           };
@@ -185,7 +184,13 @@ class ProcuraAPI {
     if (params?.search) query.set('search', params.search);
 
     // 60 s: backend may be cold-starting on Render free tier
-    return this.request<OpportunityRecord[]>('GET', `/opportunities?${query.toString()}`, undefined, 2, 60_000);
+    return this.request<OpportunityRecord[]>(
+      'GET',
+      `/opportunities?${query.toString()}`,
+      undefined,
+      2,
+      60_000
+    );
   }
 
   async getOpportunity(id: string) {
@@ -213,7 +218,10 @@ class ProcuraAPI {
   }
 
   async qualifyOpportunity(id: string) {
-    return this.request<OpportunityRecord & DTO.Qualification>('POST', `/opportunities/${id}/qualify`);
+    return this.request<OpportunityRecord & DTO.Qualification>(
+      'POST',
+      `/opportunities/${id}/qualify`
+    );
   }
 
   async disqualifyOpportunity(id: string, reason?: string) {
@@ -223,7 +231,13 @@ class ProcuraAPI {
 
   async triggerSync(connector_name?: string) {
     // 90 s: connectors run in parallel but external APIs can be slow
-    return this.request<{ message?: string }>('POST', '/opportunities/sync', { connector_name }, 0, 90_000);
+    return this.request<{ message?: string; found?: number; run_ids?: string[] }>(
+      'POST',
+      '/opportunities/sync',
+      { connector_name },
+      0,
+      90_000
+    );
   }
 
   // ============================================
@@ -250,7 +264,7 @@ class ProcuraAPI {
   }
 
   async getSubmission(id: string) {
-    return this.request<unknown>('GET', `/submissions/${id}`);
+    return this.request<DTO.SubmissionSummary>('GET', `/submissions/${id}`);
   }
 
   async createSubmission(data: {
@@ -432,7 +446,10 @@ class ProcuraAPI {
   }
 
   async exportAuditLogs(format: 'json' | 'csv' = 'json') {
-    return this.request<Record<string, unknown>[]>('GET', `/admin/export/audit-logs?format=${format}`);
+    return this.request<Record<string, unknown>[]>(
+      'GET',
+      `/admin/export/audit-logs?format=${format}`
+    );
   }
 
   // ============================================
@@ -480,7 +497,10 @@ class ProcuraAPI {
   }
 
   async testAPIKey(keyName: string) {
-    return this.request<{ success: boolean; message?: string; model?: string; provider?: string }>('POST', `/settings/api-keys/${keyName}/test`);
+    return this.request<{ success: boolean; message?: string; model?: string; provider?: string }>(
+      'POST',
+      `/settings/api-keys/${keyName}/test`
+    );
   }
 
   async getGeneralSettings() {
@@ -493,7 +513,11 @@ class ProcuraAPI {
     llm_temperature?: number;
     llm_max_tokens?: number;
   }) {
-    return this.request<{ success: boolean; updated: Partial<DTO.GeneralSettings> }>('PUT', '/settings/general', data);
+    return this.request<{ success: boolean; updated: Partial<DTO.GeneralSettings> }>(
+      'PUT',
+      '/settings/general',
+      data
+    );
   }
 
   async reloadSettings() {
@@ -520,7 +544,10 @@ class ProcuraAPI {
   }
 
   async finalizeSubmission(id: string, dry_run: boolean = false) {
-    return this.request<unknown>('POST', `/submissions/${id}/finalize?dry_run=${dry_run}`);
+    return this.request<{ status: string; run_id?: string }>(
+      'POST',
+      `/submissions/${id}/finalize?dry_run=${dry_run}`
+    );
   }
 
   async recordReceipt(
@@ -779,7 +806,9 @@ class ProcuraAPI {
   }
 
   async respondToCorrespondence(id: string, notes: string) {
-    return this.request<unknown>('POST', `/correspondence/${id}/respond`, { response_notes: notes });
+    return this.request<unknown>('POST', `/correspondence/${id}/respond`, {
+      response_notes: notes,
+    });
   }
 
   async aiAnalyzeCorrespondence(id: string) {
@@ -910,7 +939,10 @@ class ProcuraAPI {
   async getNaicsAnalysis(naics_code: string, fiscal_year?: number, limit: number = 10) {
     const query = new URLSearchParams({ limit: String(limit) });
     if (fiscal_year) query.set('fiscal_year', String(fiscal_year));
-    return this.request<DTO.NaicsData>('GET', `/market-intel/naics/${naics_code}?${query.toString()}`);
+    return this.request<DTO.NaicsData>(
+      'GET',
+      `/market-intel/naics/${naics_code}?${query.toString()}`
+    );
   }
 
   async getIncumbents(naics_codes: string, limit: number = 15) {

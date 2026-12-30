@@ -24,6 +24,6 @@ it('surfaces a failed operation even on a 200 response', async () => {
 
 it('distinguishes simulation from confirmation', async () => {
   transport.mockResolvedValue(json({ status: 'simulated' }));
-  expect((await api.finalizeSubmission('s', true)).data.status).toBe('simulated');
+  expect((await api.finalizeSubmission('s', true)).data?.status).toBe('simulated');
   expect(transport.mock.calls[0][0]).toContain('dry_run=true');
 });

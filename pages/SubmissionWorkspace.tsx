@@ -102,7 +102,9 @@ const SubmissionWorkspace: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isCheckingCompliance, setIsCheckingCompliance] = useState(false);
-  const [complianceResult, setComplianceResult] = useState<import('../lib/contracts').Qualification | null>(null);
+  const [complianceResult, setComplianceResult] = useState<
+    import('../lib/contracts').Qualification | null
+  >(null);
   const [approvingStep, setApprovingStep] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 

@@ -1010,9 +1010,9 @@ const Dashboard: React.FC = () => {
                   data-testid="sort-select"
                   value={sortBy}
                   onChange={(e) => {
-                          const value = e.target.value;
-                          if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
-                        }}
+                    const value = e.target.value;
+                    if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                  }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>
@@ -1988,9 +1988,9 @@ const Dashboard: React.FC = () => {
                   data-testid="sort-select"
                   value={sortBy}
                   onChange={(e) => {
-                          const value = e.target.value;
-                          if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
-                        }}
+                    const value = e.target.value;
+                    if (value === 'fit' || value === 'posted' || value === 'due') setSortBy(value);
+                  }}
                   className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm"
                 >
                   <option value="due">Sort: Due</option>

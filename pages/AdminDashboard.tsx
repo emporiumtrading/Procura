@@ -1,4 +1,11 @@
-import type { User, AIConfig, DiscoveryConfig, Connector, ConnectorRun, AdminMetrics } from '../lib/contracts';
+import type {
+  User,
+  AIConfig,
+  DiscoveryConfig,
+  Connector,
+  ConnectorRun,
+  AdminMetrics,
+} from '../lib/contracts';
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {

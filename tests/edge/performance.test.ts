@@ -24,7 +24,7 @@ it('preserves response identity across 100 concurrent reads without leftover tim
   transport.mockImplementation(async (url) => json({ id: String(url).split('/').pop() }));
   const ids = Array.from({ length: 100 }, (_, i) => String(i));
   const rows = await Promise.all(ids.map((id) => api.getSubmission(id)));
-  expect(rows.map((row) => row.data.id)).toEqual(ids);
+  expect(rows.map((row) => row.data?.id)).toEqual(ids);
   expect(transport).toHaveBeenCalledTimes(ids.length);
   expect(vi.getTimerCount()).toBe(0);
 });

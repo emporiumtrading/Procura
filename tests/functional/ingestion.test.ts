@@ -5,7 +5,7 @@ import { json, transport } from '../transport';
 it('distinguishes successful empty discovery from a source outage', async () => {
   transport.mockResolvedValueOnce(json({ success: true, found: 0 }));
   transport.mockResolvedValueOnce(json({ success: false, found: 0, error: 'Outage' }));
-  expect((await api.triggerSync('sam')).data.found).toBe(0);
+  expect((await api.triggerSync('sam')).data?.found).toBe(0);
   expect((await api.triggerSync('sam')).error).toBe('Outage');
   expect(transport).toHaveBeenCalledTimes(2);
   expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toEqual({ connector_name: 'sam' });

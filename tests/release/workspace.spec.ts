@@ -203,7 +203,9 @@ test('editing a provider key clears the prior result and removal needs confirmat
   expect(removes).toBe(1);
 });
 
-test('list views render unwrapped rows and the server decides audit verification', async ({ page }) => {
+test('list views render unwrapped rows and the server decides audit verification', async ({
+  page,
+}) => {
   const user = await workspaceAccount(page);
   let valid = true;
   await page.route('**/api/**', (route) => {

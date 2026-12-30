@@ -537,21 +537,23 @@ const CompanyProfile: React.FC = () => {
           {showPpForm ? (
             <div className="border border-gray-200 rounded-lg p-4 space-y-3 bg-gray-50">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {([
-                  {
-                    key: 'title',
-                    label: 'Contract Title *',
-                    placeholder: 'Cloud Migration Support',
-                  },
-                  { key: 'agency', label: 'Agency *', placeholder: 'DoD / DISA' },
-                  {
-                    key: 'contract_number',
-                    label: 'Contract Number',
-                    placeholder: 'W52P1J-23-C-0001',
-                  },
-                  { key: 'period', label: 'Period of Performance', placeholder: '2022-2024' },
-                  { key: 'naics_code', label: 'NAICS Code', placeholder: '541512' },
-                ] as const).map((f) => (
+                {(
+                  [
+                    {
+                      key: 'title',
+                      label: 'Contract Title *',
+                      placeholder: 'Cloud Migration Support',
+                    },
+                    { key: 'agency', label: 'Agency *', placeholder: 'DoD / DISA' },
+                    {
+                      key: 'contract_number',
+                      label: 'Contract Number',
+                      placeholder: 'W52P1J-23-C-0001',
+                    },
+                    { key: 'period', label: 'Period of Performance', placeholder: '2022-2024' },
+                    { key: 'naics_code', label: 'NAICS Code', placeholder: '541512' },
+                  ] as const
+                ).map((f) => (
                   <div key={f.key}>
                     <label className="block text-xs font-semibold text-gray-600 mb-1 uppercase tracking-wide">
                       {f.label}

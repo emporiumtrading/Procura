@@ -89,7 +89,9 @@ const Sidebar = () => {
     p === 'urgent' ? 'bg-red-500' : p === 'high' ? 'bg-amber-500' : 'bg-blue-500';
 
   const displayName =
-    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name) || user?.email?.split('@')[0] || 'User';
+    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name) ||
+    user?.email?.split('@')[0] ||
+    'User';
   const initials = displayName
     .split(' ')
     .map((n: string) => n[0])
