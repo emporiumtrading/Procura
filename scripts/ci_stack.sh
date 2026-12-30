@@ -63,17 +63,18 @@ done
 # Build the candidate and previous API from their own allowlisted Docker contexts.
 test "$(git -C previous-api rev-parse HEAD)" = 936a296feeed3317de1c628a9d2fdbc28911b0d3
 mkdir "$work/evidence"
+export PROCURA_REVISION="$(git rev-parse HEAD)"
 for component in backend previous-api; do
   context=backend
   if [[ "$component" = previous-api ]]; then context=previous-api/backend; fi
-  docker build --metadata-file "$work/$component.json" -t "procura-ci-$component" "$context"
+  docker build --build-arg PROCURA_REVISION --metadata-file "$work/$component.json" -t "procura-ci-$component" "$context"
   docker run --rm --network none --entrypoint python "procura-ci-$component" -m pip check
   docker run --rm --network none --entrypoint python "procura-ci-$component" \
     -m pip list --disable-pip-version-check --format=freeze > "$work/evidence/$component-packages.txt"
 done
 # Only the generated public anon key enters the frontend build.
 export VITE_SUPABASE_ANON_KEY="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["ANON_KEY"])' "$work/stack.json")"
-docker build -q --metadata-file "$work/frontend.json" --build-arg VITE_API_URL=/api --build-arg VITE_SUPABASE_URL=https://localhost:8443 \
+docker build -q --build-arg PROCURA_REVISION --metadata-file "$work/frontend.json" --build-arg VITE_API_URL=/api --build-arg VITE_SUPABASE_URL=https://localhost:8443 \
   --build-arg VITE_SUPABASE_ANON_KEY -t procura-ci-frontend .
 unset VITE_SUPABASE_ANON_KEY
 {

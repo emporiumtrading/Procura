@@ -22,6 +22,9 @@ COPY security /app/backend/security
 COPY tasks /app/backend/tasks
 COPY workflows /app/backend/workflows
 
+ARG PROCURA_REVISION
+RUN if [ -n "$PROCURA_REVISION" ]; then echo "$PROCURA_REVISION" | grep -Exq '[0-9a-f]{40}' && printf %s "$PROCURA_REVISION" > /app/backend/revision.txt; fi
+
 # Create non-root user
 RUN useradd -m -r appuser && chown -R appuser:appuser /app
 USER appuser

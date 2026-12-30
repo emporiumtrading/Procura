@@ -1,6 +1,10 @@
 """Readiness checks use short deadlines and never include connection details."""
 import asyncio
 import time
+from pathlib import Path
+
+_revision = Path(__file__).with_name("revision.txt")
+REVISION = _revision.read_text().strip() if _revision.is_file() else None
 
 from backend.scanner import scanner_state
 
@@ -41,6 +45,8 @@ async def readiness(settings, get_db, redis_factory):
     healthy = required and "unavailable" not in checks.values() and checks["uploads"] in ("disabled", "current")
     body = {"status": "healthy" if healthy else "degraded",
             "checks": checks, "environment": settings.ENVIRONMENT}
+    if REVISION:
+        body["revision"] = REVISION
     return body, 200 if required else 503
 
 

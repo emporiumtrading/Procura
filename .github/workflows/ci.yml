@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      staging_origin:
+        description: Approved HTTPS staging origin for a single synthetic draft. Leave blank for the local preview suite.
+        type: string
+        required: false
   push:
     branches: [main]
   pull_request:
@@ -115,6 +120,8 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/db" --ignore-scripts --no-audit @electric-sql/pglite@0.3.16
       - name: Validate schema upgrade, roles and filing transactions
         run: NODE_PATH="$RUNNER_TEMP/db/node_modules" node scripts/db-regression.cjs
+      - name: Check deployment identity and fixture guards
+        run: node --test scripts/release_target.test.mjs
       - name: Run offline functional contracts
         run: python scripts/release_checks.py -v
 
@@ -224,7 +231,7 @@ jobs:
   e2e-test:
     runs-on: ubuntu-latest
     # Full identity tests require the isolated, approved staging environment.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.staging_origin
     environment: staging
     needs: [backend-test, frontend-test, release-contracts, dependency-review, browser-smoke, docker-build, synthetic-stack]
     timeout-minutes: 20
@@ -319,14 +326,14 @@ jobs:
         run: |
           echo "PROCURA_BUILD_SENTINEL=TEST_ONLY" > backend/.env
           docker compose config --quiet
-          docker build --metadata-file "$RUNNER_TEMP/backend.json" -t procura-backend ./backend
+          docker build --build-arg PROCURA_REVISION="$(git rev-parse HEAD)" --metadata-file "$RUNNER_TEMP/backend.json" -t procura-backend ./backend
           docker save procura-backend > "$RUNNER_TEMP/backend.tar"
           python scripts/check_image.py "$RUNNER_TEMP/backend.tar"
           rm backend/.env
 
       - name: Build frontend image
         run: |
-          docker build --metadata-file "$RUNNER_TEMP/frontend.json" \
+          docker build --build-arg PROCURA_REVISION="$(git rev-parse HEAD)" --metadata-file "$RUNNER_TEMP/frontend.json" \
             --build-arg VITE_SUPABASE_URL=https://placeholder.supabase.co \
             --build-arg VITE_SUPABASE_ANON_KEY=placeholder \
             -t procura-frontend .
@@ -351,3 +358,32 @@ jobs:
         with:
           name: tested-image-ids
           path: image-ids.txt
+
+  staging-origin:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.staging_origin != ''
+    needs: [backend-test, frontend-test, release-contracts, dependency-review, browser-smoke, docker-build, synthetic-stack]
+    environment: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: procura-staging-fixture
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts && npx playwright install --with-deps chromium
+      - name: Verify the approved deployment with a fresh synthetic draft
+        env:
+          REQUESTED_STAGING_ORIGIN: ${{ inputs.staging_origin }}
+          APPROVED_STAGING_ORIGIN: ${{ vars.APPROVED_STAGING_ORIGIN }}
+          APPROVED_AUTH_ORIGIN: ${{ vars.APPROVED_AUTH_ORIGIN }}
+          FIXTURE_ID: ${{ vars.FIXTURE_ID }}
+          FIXTURE_EMAIL: ${{ secrets.E2E_USER_EMAIL }}
+          FIXTURE_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
+          PROCURA_STAGING_CHECK: "yes"
+          PROCURA_BROWSER_HOME: ${{ runner.temp }}/staging-browser
+        run: |
+          mkdir -m 700 "$PROCURA_BROWSER_HOME"
+          node scripts/ci_browser.mjs

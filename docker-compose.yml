@@ -10,6 +10,7 @@ services:
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
         VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
         VITE_API_URL: /api
+        PROCURA_REVISION: ${PROCURA_REVISION:-}
     ports:
       - "${FRONTEND_PORT:-3000}:80"
     depends_on:
@@ -33,6 +34,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        PROCURA_REVISION: ${PROCURA_REVISION:-}
     expose:
       - "8001"
     env_file:

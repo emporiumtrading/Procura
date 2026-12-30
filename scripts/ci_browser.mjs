@@ -1,4 +1,4 @@
-// Production Vite output behind a local TLS proxy. No session injection or external service.
+// Packaged TLS fixture by default. The staging workflow explicitly selects a reviewed host.
 import { URL } from 'node:url';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
@@ -8,16 +8,20 @@ import { Buffer } from 'node:buffer';
 import { env, stdout } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { stage, checkDraft, checkTarget } from './release_target.mjs';
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
-const root = 'https://localhost:8443';
-const account = JSON.parse(readFileSync(0, 'utf8'));
+const hosted = env.PROCURA_STAGING_CHECK === 'yes';
+const {root, auth, account, revision} = hosted ? stage(env) : {
+  root: 'https://localhost:8443', auth: 'https://localhost:8443',
+  account: JSON.parse(readFileSync(0, 'utf8')), revision:env.PROCURA_REVISION,
+};
 const {fetch} = globalThis;
 assert.ok(env.PROCURA_BROWSER_HOME);
 const browser = await chromium.launch({
   env: { HOME: env.PROCURA_BROWSER_HOME, PATH: env.PATH, LANG: 'C.UTF-8' },
 });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({serviceWorkers:'block'});
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on('console', (msg) => {
@@ -25,11 +29,20 @@ try {
       errors.push(msg.type());
     }
   });
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const url = new URL(route.request().url());
-    if (url.origin !== root) return route.abort();
+    if (url.origin !== root && !(url.origin === auth && url.pathname.startsWith('/auth/v1/'))) return route.abort();
+    if (hosted && route.request().method() !== 'GET' &&
+        !url.pathname.startsWith('/auth/v1/') &&
+        !(url.origin === root && url.pathname === '/api/submissions/'+account.sid+'/files' &&
+          route.request().method() === 'POST')) return route.abort();
     // Don't fetch news from upstream publishers during an account test.
     if (url.pathname.startsWith('/api/feeds/')) return route.fulfill({json: {data: []}});
+    if (hosted && !route.request().isNavigationRequest()) {
+      const response = await route.fetch({maxRedirects:0});
+      if (response.status() >= 300 && response.status() < 400) return route.abort();
+      return route.fulfill({response});
+    }
     return route.continue();
   });
   const waitForSession = async (expected) => {
@@ -46,10 +59,25 @@ try {
   const submit = name => page.getByRole('button', {name, exact:true}).click();
   const email = () => page.getByPlaceholder('Email address').fill(account.email);
   const login = async (password) => {
+    if (account.sid && !account.packageSha) {
+      const read = async path => {
+        const response = await page.goto(root + path);
+        assert.equal(response.url(), root + path);
+        assert.equal(response.status(), 200);
+        assert.match(response.headers()['content-type'], /^application\/json\b/);
+        return response.json();
+      };
+      checkTarget(revision, await read('/release.json'), await read('/api/health'), hosted ? 'staging' : 'test');
+      stdout.write('PASS frontend and API identify the same ready revision '+revision+'\n');
+    }
     const response = await page.goto(root);
+    assert.equal(response.url(), root+'/');
     const security = await response.securityDetails();
-    assert.equal(security?.subjectName, 'localhost');
-    assert.equal(security?.issuer, 'Procura isolated CI');
+    assert.ok(security);
+    if (!hosted) {
+      assert.equal(security.subjectName, 'localhost');
+      assert.equal(security.issuer, 'Procura isolated CI');
+    }
     assert.ok(response.headers()['content-security-policy']?.includes("connect-src 'self'"));
     await email();
     await page.getByPlaceholder('Password', {exact:true}).fill(password);
@@ -89,6 +117,8 @@ try {
       return;
     }
     if (account.sid) {
+      const draft = account.packageSha ? null : page.waitForResponse(r =>
+        r.url() === root + '/api/submissions/' + account.sid && r.request().method() === 'GET');
       await page.goto(root + '/#/workspace/' + account.sid);
       if (account.packageSha) {
         const file = page.waitForEvent('download');
@@ -100,6 +130,7 @@ try {
         stdout.write('PASS browser exported the byte-identical approved package after container restart\n');
         return;
       }
+      checkDraft(await (await draft).json(), account.sid);
       await page.getByText('No documents uploaded yet.').waitFor();
       const body = Buffer.from('Synthetic proposal exhibit');
       const path = root + '/api/submissions/' + account.sid + '/files';
@@ -120,6 +151,13 @@ try {
       const file = await download;
       assert.equal(file.suggestedFilename(), 'sample.txt');
       assert.deepEqual(readFileSync(await file.path()), body);
+      if (hosted) {
+        await page.getByTitle('Sign out').click();
+        await waitForSession(false);
+        assert.deepEqual(errors, []);
+        stdout.write('PASS approved staging sign-in, scanned upload, reload, download and logout\n');
+        return;
+      }
       await page.goto(root + '/#/documents');
       await submit('Upload Document');
       await page.getByPlaceholder(/Company Capability Statement/).fill('Synthetic qualifications');
@@ -174,6 +212,9 @@ try {
     assert.deepEqual(errors,[]);
     stdout.write('PASS local email recovery, password update, reauthentication and CSP checks\n');
   }
+} catch (error) {
+  if (hosted) throw new Error('Staging browser verification failed. Review the last completed step.');
+  throw error;
 } finally {
   await browser.close();
 }
